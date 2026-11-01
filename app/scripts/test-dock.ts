@@ -389,6 +389,32 @@ async function testDockModelAndReferences(): Promise<void> {
   const hugeSides = dockResizeArea(dockResizeArea(base, edgeScene, edgeWin, "left", 900), edgeScene, edgeWin, "right", 900);
   assert.ok(edgeLayoutOf(hugeSides).centralBox.width >= 120, "中央区保留最小宽度");
 
+  // 写了 widthStep 的面板：停在左右区时宽度吸附到档位，其余情况不吸附
+  const stepScene = structuredClone(edgeScene);
+  const stepWin = stepScene.nodes[stepScene.root];
+  stepScene.nodes.inspectorDock.widthStep = 50;
+  stepScene.nodes.inspectorDock.widthBase = 10;
+  const stepBase = normalizeDockLayout(stepScene, stepWin);
+  const stepResized = (size: number) => dockResizeArea(stepBase, stepScene, stepWin, "right", size).areas.right.size;
+  assert.equal(stepBase.areas.right.size! % 50, 10, "打开设计文件就落在档位上");
+  assert.equal(stepResized(134), 110, "取最近的档位");
+  assert.equal(stepResized(135), 160);
+  assert.equal(stepResized(84), 80, "最窄仍是停靠区下限");
+  assert.equal(stepResized(85), 110);
+  assert.equal(stepResized(2000), 860, "不超过上限内最大的档位");
+  const stepMoved = dockMoveToArea(stepBase, stepScene, stepWin, "inspectorDock", "left");
+  assert.equal(stepMoved.areas.left.size! % 50, 10, "移到另一侧也吸附");
+  const stepSplit = dockSplit(stepBase, stepScene, stepWin, "inspectorDock", "layersDock", "after", "horizontal");
+  assert.equal(dockResizeArea(stepSplit, stepScene, stepWin, "right", 333).areas.right.size, 333, "沿宽度方向并排时不吸附");
+  assert.equal(
+    dockResizeArea(dockMoveToArea(stepBase, stepScene, stepWin, "inspectorDock", "bottom"), stepScene, stepWin, "bottom", 133).areas.bottom.size,
+    133,
+    "顶部底部不吸附",
+  );
+  const badStep = structuredClone(edgeScene);
+  badStep.nodes.inspectorDock.widthStep = 0;
+  assert.ok(check({ ...project, scene: badStep }).some((p) => p.level === "error" && p.message.includes("widthStep")), "问题栏报出无效的 widthStep");
+
   // 13) 比较用的实际排列：换行撑高、关闭页签后显示的页签、只剩一组时不带分栏尺寸
   const boxesOf = (spec: DockLayoutSpec, w: number, h: number) => {
     const boxes = edgeLayoutOf(spec, w, h).dockBoxes;
