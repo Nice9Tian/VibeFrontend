@@ -177,7 +177,7 @@ node scripts/compare-layout.ts <设计项目文件夹> <Qt可执行文件路径>
 | `scripts/export-qt.ts` | 导出的命令行入口：读项目、打包逻辑、写文件 |
 | `scripts/run-case.ts` | 在工具这一侧按步骤跑逻辑的命令行入口 |
 | `scripts/compare-layout.ts` | 在三个窗口尺寸下对比工具与 Qt 控件位置和大小的命令行入口 |
-| `scripts/test-mode-switch.ts` | 用无头浏览器确认切换编辑、预览模式时设计窗口的位置不变，预览改外观不能改尺寸 |
+| `scripts/test-mode-switch.ts` | 用无头浏览器确认切换编辑、预览模式时设计窗口的位置不变，预览改外观不能改尺寸；顺带看右侧页签（YAML 自动保存重画后滚动位置不跳） |
 | `scripts/test-all.ts` | `npm test` 的入口：按改动范围选测试，分级判断在 `scripts/test-tiers.ts`，用法见根目录 `AGENTS.md` 的“测试”一节 |
 | `scripts/qt-env.ts` | 启动 Qt 程序的共用设置，默认不开窗口 |
 | `scripts/headless-browser.ts` | 无头浏览器测试共用的启动和清理：找 Chrome 或 Edge（先看 `CHROME_BIN`），带上统一的参数，用完连同子进程一起停掉、删掉临时配置目录 |
@@ -217,10 +217,11 @@ node scripts/compare-layout.ts <设计项目文件夹> <Qt可执行文件路径>
 | `standard/graphic.ts` | 平面设计自带的标准控件：文本框、图片 |
 | `scripts/export-web.ts`、`scripts/export-print.ts` | 导出成网页、PDF 和图片的命令行入口 |
 | `scripts/headless.ts` | 无头浏览器和本地静态服务的共用部分 |
-| `scripts/test-graphic.ts` | 平面设计的测试：纯函数、检查、真实编辑器里的拖动翻页改字预览、导出（`npm run test:graphic`） |
+| `scripts/test-graphic.ts` | 平面设计的测试：纯函数、检查、真实编辑器里的拖动翻页改字预览、导出；界面设计项目里叫 Page、Part、Group 的项目控件照旧是普通控件（`npm run test:graphic`） |
 | `scripts/test-workspace.ts` | 多项目开发接口的测试：项目清单、`?root=` 隔离、越界和跨站防护（`npm run test:workspace`） |
 | `scripts/test-parts.ts` | 子项目、项目面板和工作区的测试：拆成子项目、总项目跟着变、导出带子项目、面板关掉再打开、素材搜索（`npm run test:parts`） |
 | `scripts/test-env.ts` | 起开发服务器的测试第一行 import 它：项目清单写到临时文件，不碰用户自己的 |
 | `scripts/test-preview-logic.ts` | 页面排布、翻书配页、设备几何的纯函数测试（`npm run test:preview-logic`） |
 | `scripts/test-preview.ts` | 预览设备的测试（无头浏览器）：编辑器的预览、播放页（独立预览）、导出的网页、界面设计的独立预览窗口里的书翻页、手机、电脑的窗口和任务栏、原样、设置存下来；导出的网页只从自己的文件夹取东西（`npm run test:preview`） |
 | `src-tauri/src/lib.rs` | Rust 系统层：读、写、列目录、监听，以及把项目文件夹当网站的 `vfproject` 协议 |
+| `src-tauri/src/watch_paths.rs` | 文件监听报来的路径换成相对于项目文件夹的写法（删掉的文件也换算得出来），带单元测试 |
