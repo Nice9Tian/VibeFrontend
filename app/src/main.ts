@@ -590,7 +590,17 @@ async function applyHistorySnapshot(target: HistorySnapshot, nextHistory: typeof
   return true;
 }
 
-async function saveScene(options: { history?: boolean; nextLogicText?: string; label?: string } = {}): Promise<void> {
+/** 已经开始、还没做完的画布保存。离开这一页之前要等它们（见 settleBeforeLeaving），否则还没发出去的写入随页面一起丢掉 */
+const sceneSaves = new Set<Promise<void>>();
+
+function saveScene(options: { history?: boolean; nextLogicText?: string; label?: string } = {}): Promise<void> {
+  const run = saveSceneNow(options);
+  sceneSaves.add(run);
+  void run.finally(() => sceneSaves.delete(run)).catch(() => undefined);
+  return run;
+}
+
+async function saveSceneNow(options: { history?: boolean; nextLogicText?: string; label?: string }): Promise<void> {
   normalizeLines();
   const rootWin = project.scene.nodes[project.scene.root];
   if (rootWin?.dockLayout) {
@@ -7661,17 +7671,29 @@ function renderProjectName(): void {
   host.title = "正在编辑子项目：改完总项目里的这一块跟着变";
 }
 
-/** 离开这个页面去另一个项目或子项目：先把没存的存上 */
+/**
+ * 离开这一页（换项目、开子项目）之前：编辑器里的草稿存上，已经开始存的画布、几个文件一起写的、排着队的文件写入都等写完。
+ * 页面一走，还没发出去的写入就丢了。草稿存不上返回 false，这时不走。项目面板换项目也走这里。
+ */
+async function settleBeforeLeaving(): Promise<boolean> {
+  if (!(await flushEditors())) return false;
+  while (sceneSaves.size > 0 || fileBatch) {
+    await Promise.allSettled([...sceneSaves, fileBatch]);
+  }
+  await writesSettled();
+  return true;
+}
+
+/** 离开这个页面去另一个项目或子项目：先把没存的存上、正在写的写完 */
 async function leaveTo(url: string, newTab: boolean): Promise<void> {
   if (newTab) {
     window.open(url, "_blank", "noopener");
     return;
   }
-  if (!(await flushEditors())) {
+  if (!(await settleBeforeLeaving())) {
     toast("有内容还没存上，先没有离开");
     return;
   }
-  await writesSettled();
   location.assign(url);
 }
 
@@ -7985,7 +8007,7 @@ async function main(): Promise<void> {
   if (workspace) {
     projectPanel = initProjectPanel($("project-panel"), {
       getProject: () => project,
-      flush: flushEditors,
+      flush: settleBeforeLeaving,
       select: (id) => {
         select(id);
         zoomToSelection();

@@ -20,7 +20,7 @@ import { partRefOf } from "./parts.ts";
 
 export interface ProjectPanelDeps {
   getProject(): Project;
-  /** 离开这个项目之前把没存的东西存上；存不上返回 false，就不走 */
+  /** 离开这个项目之前把没存的东西存上、等正在写的文件写完（页面一走，没发出去的写入就丢了）；存不上返回 false，就不走 */
   flush(): Promise<boolean>;
   /** 选中画布里的一个节点（定位子项目节点用） */
   select(id: string): void;

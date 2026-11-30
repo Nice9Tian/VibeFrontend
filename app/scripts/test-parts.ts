@@ -635,6 +635,51 @@ async function editorTests(): Promise<void> {
       assert.equal(inner.nodes.part.height, part.height);
       assert.ok(Math.abs(part.x! + inner.nodes.framedBox.x! - 240) < 1e-6 && Math.abs(part.y! + inner.nodes.framedBox.y! - 240) < 1e-6, "组在总项目里看还在原来的位置");
     });
+
+    await test("项目面板：刚改的画布还没写到磁盘就点了别的项目，等写完再走，改动不丢", async () => {
+      assert.ok(!masterScene().nodes.coverTitle.locked);
+      await cdp.evaluate(`document.getElementById("layers-expand").click()`);
+      await cdp.evaluate(SETTLE);
+      // 写文件的请求晚 1.5 秒才发出去（模拟磁盘慢）；锁定一个文本框（马上开始存画布），紧接着点项目面板里的子项目
+      const clicked = await cdp.evaluate<boolean>(`(() => {
+        const realFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => String(input).includes("/__fs/write") ? new Promise((resolve) => setTimeout(resolve, 1500)).then(() => realFetch(input, init)) : realFetch(input, init);
+        const lock = document.querySelector('#layers .layer[data-id="coverTitle"] .layer-lock');
+        const row = [...document.querySelectorAll("#project-panel .project-row[data-depth='1']")].find((r) => r.textContent.includes("waveFigure"));
+        if (!lock || !row) return false;
+        lock.click();
+        row.click();
+        return true;
+      })()`);
+      assert.ok(clicked, "图层里有 coverTitle 的锁、项目面板里有子项目那一行");
+      await waitFor("地址栏换到子项目", async () => (await cdp.evaluate<string>(`location.search`).catch(() => "")).includes("part=parts%2Fwavefigure"));
+      assert.equal(masterScene().nodes.coverTitle.locked, true, "离开之前画布写完了");
+    });
+
+    await test("项目面板：说明文档还没存时改了画布（画布要先等文档存完才写），马上点回总项目，两样都写完再走", async () => {
+      await waitReady('[data-vf-id="waveFigure"][data-vf-type="Wave"]');
+      await cdp.evaluate(`document.getElementById("layers-expand").click()`);
+      await cdp.evaluate(SETTLE);
+      assert.ok(!readJson<Scene>(partFile).nodes.waveFigure.locked);
+      const clicked = await cdp.evaluate<boolean>(`(() => {
+        const realFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => String(input).includes("/__fs/write") ? new Promise((resolve) => setTimeout(resolve, 800)).then(() => realFetch(input, init)) : realFetch(input, init);
+        const doc = document.getElementById("doc-text");
+        const lock = document.querySelector('#layers .layer[data-id="waveFigure"] .layer-lock');
+        const row = document.querySelector("#project-panel .project-row[data-depth='0']");
+        if (!doc || !lock || !row) return false;
+        doc.value += "\\n离开前补的一句";
+        doc.dispatchEvent(new Event("input", { bubbles: true }));
+        lock.click();
+        row.click();
+        return true;
+      })()`);
+      assert.ok(clicked, "有文档框、waveFigure 的锁和总项目那一行");
+      await waitFor("地址栏回到总项目", async () => !(await cdp.evaluate<string>(`location.search`).catch(() => "part")).includes("part="));
+      assert.equal(readJson<Scene>(partFile).nodes.waveFigure.locked, true, "离开之前子项目的画布写完了");
+      const docs = fs.readdirSync(path.join(dir, "parts/wavefigure/docs")).map((name) => fs.readFileSync(path.join(dir, "parts/wavefigure/docs", name), "utf8"));
+      assert.ok(docs.some((text) => text.includes("离开前补的一句")), "离开之前说明文档也存上了");
+    });
   } finally {
     await page.close();
     await server.close();
