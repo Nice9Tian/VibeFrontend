@@ -8,9 +8,9 @@ import {
   allStateLeaves,
   allConditions,
   allWindowIds,
-  BUILTIN_TYPES,
   businessEvent,
   ensureComponentSvgFiles,
+  isBuiltinType,
   isBusinessState,
   isPartitionedWindow,
   layoutOf,
@@ -553,7 +553,7 @@ export function exportQt(project: Project, assets: QtAssets, previous: Manifest 
   for (const did of dockIds) addTop(did);
   addTop(root?.central);
   addTop(root?.statusBar);
-  for (const wid of allWindowIds(scene)) {
+  for (const wid of allWindowIds(scene, project.kind)) {
     if (wid !== scene.root) addTop(wid);
   }
   for (const child of topIds) visit(child, rootParentVar);
@@ -568,7 +568,7 @@ export function exportQt(project: Project, assets: QtAssets, previous: Manifest 
     if (def?.type === "text") hint(`文字条件 ${id} 还没有改写成符号条件，导出后它固定为 ${def.preview === true ? "真" : "假"}`);
   }
   for (const type of new Set(controls.map((control) => control.type))) {
-    if (!BUILTIN_TYPES.includes(type) && !project.components.has(type) && !STANDARD_COMPONENTS.has(type)) {
+    if (!isBuiltinType(type, project.kind) && !project.components.has(type) && !STANDARD_COMPONENTS.has(type)) {
       error(`控件类型 ${type} 在 components/ 中找不到`);
     }
   }

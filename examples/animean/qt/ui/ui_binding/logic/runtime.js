@@ -5122,14 +5122,10 @@ var VF = (function(exports) {
 		Stack: "stack",
 		Flow: "flow"
 	};
-	/** 顶层画板的类型：窗口、对话框、页面。 */
-	const BOARD_TYPES = [
-		"Window",
-		"Dialog",
-		"Page"
-	];
-	function isBoardType(type) {
-		return type !== void 0 && BOARD_TYPES.includes(type);
+	/** 顶层画板的类型：窗口、对话框；平面设计还有页面。kind 不写就是界面设计（界面设计项目里叫 Page 的是项目控件，不是画板）。 */
+	function isBoardType(type, kind) {
+		if (type === "Window" || type === "Dialog") return true;
+		return type === "Page" && (kind !== null && kind !== void 0 ? kind : "ui") === "graphic";
 	}
 	function isStateLeaf(def) {
 		return typeof def === "object" && def !== null && typeof def.type === "string";
@@ -5270,7 +5266,11 @@ var VF = (function(exports) {
 			if (item.items && item.items.length > 0) walkMenuItems(item.items, cb);
 		}
 	}
-	function allWindowIds(scene) {
+	/**
+	* 全部顶层画板：界面设计是窗口和对话框，平面设计是页面。kind 是项目的设计类型，不写就是界面设计：
+	* 界面设计项目里叫 Page 的节点是项目自己的控件，放在窗口里，不是画板。平面设计的调用方一定要传 "graphic"。
+	*/
+	function allWindowIds(scene, kind) {
 		var _scene$boards, _scene$windows;
 		const result = [];
 		const add = (id) => {
@@ -5279,7 +5279,7 @@ var VF = (function(exports) {
 		for (const id of (_scene$boards = scene.boards) !== null && _scene$boards !== void 0 ? _scene$boards : []) add(id);
 		add(scene.root);
 		for (const id of (_scene$windows = scene.windows) !== null && _scene$windows !== void 0 ? _scene$windows : []) add(id);
-		for (const [id, n] of Object.entries(scene.nodes)) if (isBoardType(n.type)) add(id);
+		for (const [id, n] of Object.entries(scene.nodes)) if (isBoardType(n.type, kind)) add(id);
 		return result;
 	}
 	function allMenuItems(scene) {
@@ -5930,7 +5930,7 @@ var VF = (function(exports) {
 				});
 			}
 		};
-		for (const winId of allWindowIds(scene)) {
+		for (const winId of allWindowIds(scene, options.kind)) {
 			const winNode = scene.nodes[winId];
 			if (!winNode) continue;
 			const W = winId === scene.root && options.rootSize ? options.rootSize.width : winNode.width;
@@ -6046,9 +6046,9 @@ var VF = (function(exports) {
 			folds
 		};
 	}
-	/** 全部页面，按页序。 */
+	/** 全部页面，按页序（平面设计）。 */
 	function pageIds(scene) {
-		return allWindowIds(scene).filter((id) => {
+		return allWindowIds(scene, "graphic").filter((id) => {
 			var _scene$nodes$id;
 			return ((_scene$nodes$id = scene.nodes[id]) === null || _scene$nodes$id === void 0 ? void 0 : _scene$nodes$id.type) === "Page";
 		});
@@ -6821,10 +6821,10 @@ var VF = (function(exports) {
 			this.windows.clear();
 			this.dockLayouts.clear();
 			this.lastSceneDockLayouts.clear();
-			for (const winId of allWindowIds(this.project.scene)) {
+			for (const winId of allWindowIds(this.project.scene, this.project.kind)) {
 				var _ref, _n$initialOpen, _n$props, _ref2, _n$modal, _n$props2;
 				const n = this.project.scene.nodes[winId];
-				const alwaysOpen = winId === this.project.scene.root || (n === null || n === void 0 ? void 0 : n.type) === "Page";
+				const alwaysOpen = winId === this.project.scene.root || (n === null || n === void 0 ? void 0 : n.type) === "Page" && this.project.kind === "graphic";
 				const open = alwaysOpen ? true : Boolean((_ref = (_n$initialOpen = n === null || n === void 0 ? void 0 : n.initialOpen) !== null && _n$initialOpen !== void 0 ? _n$initialOpen : n === null || n === void 0 || (_n$props = n.props) === null || _n$props === void 0 ? void 0 : _n$props.open) !== null && _ref !== void 0 ? _ref : false);
 				const modal = alwaysOpen ? false : Boolean((_ref2 = (_n$modal = n === null || n === void 0 ? void 0 : n.modal) !== null && _n$modal !== void 0 ? _n$modal : n === null || n === void 0 || (_n$props2 = n.props) === null || _n$props2 === void 0 ? void 0 : _n$props2.modal) !== null && _ref2 !== void 0 ? _ref2 : (n === null || n === void 0 ? void 0 : n.type) === "Dialog");
 				this.windows.set(winId, {
@@ -7177,7 +7177,7 @@ var VF = (function(exports) {
 			return active;
 		}
 		windowOf(nodeId) {
-			for (const winId of allWindowIds(this.project.scene)) if (this.isInsideSubtree(winId, nodeId)) return winId;
+			for (const winId of allWindowIds(this.project.scene, this.project.kind)) if (this.isInsideSubtree(winId, nodeId)) return winId;
 			return this.project.scene.root;
 		}
 		isInsideSubtree(rootId, targetId) {

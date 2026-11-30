@@ -2,19 +2,22 @@
 // 1) 纯函数：单位取整、页面版心和中缝、加页删页调页序、样式类清单；
 // 2) 检查：示例项目没有问题，写错的地方报出来；
 // 3) 真实的编辑器（无头浏览器）：页签按设计类型显示、毫米下拖动、翻页、双击改字、预览时图会动；
-// 4) 导出：网页能独立打开，PDF 每个页面一页、尺寸对，跨页拆成单页，最后没有多出来的空白页。
+// 4) 导出：网页能独立打开，PDF 每个页面一页、尺寸对，跨页拆成单页，最后没有多出来的空白页；
+// 5) 页面、组、子项目只在平面设计里是自带的：界面设计项目里同名的项目控件照旧是普通控件（检查、运行、编辑器里都一样）。
 import "./test-env.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { check } from "../src/check.ts";
 import { classNamesIn, classStylesOf, toggleClass } from "../src/classstyles.ts";
 import { formatLength, fromPx, roundUnit, UNITS } from "../src/kinds.ts";
 import { applyResizeToScene } from "../src/history.ts";
 import { loadProjectFiles } from "../src/loader.ts";
-import { syncResizedNodeDimensions, type Scene } from "../src/model.ts";
+import { allWindowIds, computeSceneLayout, defaultSizeFor, syncResizedNodeDimensions, type Scene } from "../src/model.ts";
 import { addPage, coverWrapId, movePage, pageGeometry, pageGuideRects, pageIds, pageLabel, removePage, sheetPageNumbers } from "../src/pages.ts";
+import { Runtime } from "../src/runtime.ts";
 import { exportPrint } from "./export-print.ts";
 import { exportWeb } from "./export-web.ts";
 import { freePort, openHeadless, serveFolder } from "./headless.ts";
@@ -34,6 +37,33 @@ function copyExample(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vf-graphic-"));
   fs.cpSync(exampleDir, path.join(dir, "design"), { recursive: true });
   return path.join(dir, "design");
+}
+
+/**
+ * 一个界面设计项目（examples/minimal 复制一份），自己有叫 Page、Part、Group 的控件（照着 Label、Button 做的），
+ * 主窗口里各放一个：homePage、ownPart、ownGroup，从上往下排在左上角。
+ */
+function uiProjectWithGraphicNames(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vf-graphic-"));
+  const design = path.join(dir, "design");
+  fs.cpSync(path.resolve(appRoot, "../examples/minimal/design"), design, { recursive: true });
+  const scenePath = path.join(design, "ui/scene.json");
+  const scene = JSON.parse(fs.readFileSync(scenePath, "utf8")) as Scene;
+  const own: Array<[type: string, from: string, id: string, y: number]> = [
+    ["Page", "Label", "homePage", 24],
+    ["Part", "Label", "ownPart", 70],
+    ["Group", "Button", "ownGroup", 116],
+  ];
+  for (const [type, from, id, y] of own) {
+    const folder = path.join(design, "components", type);
+    fs.cpSync(path.join(design, "components", from), folder, { recursive: true });
+    const decl = JSON.parse(fs.readFileSync(path.join(folder, "component.json"), "utf8"));
+    fs.writeFileSync(path.join(folder, "component.json"), JSON.stringify({ ...decl, type, label: `项目里的 ${type}`, defaultSize: { width: 140, height: 32 } }, null, 2));
+    scene.nodes[id] = { type, x: 24, y, width: 140, height: 32, props: { text: id } };
+    scene.nodes[scene.root].children!.push(id);
+  }
+  fs.writeFileSync(scenePath, JSON.stringify(scene, null, 2));
+  return design;
 }
 
 function cleanup(dir: string): void {
@@ -239,9 +269,33 @@ async function checkTests(): Promise<void> {
       cleanup(dir);
     }
   });
+
+  await test("界面设计项目里叫 Page、Part、Group 的项目控件是普通控件：检查不报错（能导出）、不当画板、照常隐藏、默认尺寸和名字照旧", async () => {
+    const dir = uiProjectWithGraphicNames();
+    try {
+      const project = await loadProjectFiles(nodeIO(dir), null);
+      assert.equal(project.kind, "ui");
+      assert.deepEqual(project.problems.filter((p) => p.level === "error"), [], "没有错误，导出成 Qt 不会被拦下");
+      assert.deepEqual(allWindowIds(project.scene, project.kind), [project.scene.root], "叫 Page 的控件不是顶层画板");
+      const box = computeSceneLayout(project.scene, { kind: project.kind }).get("homePage");
+      assert.deepEqual([box?.absX, box?.absY, box?.windowId], [24, 24, project.scene.root], "叫 Page 的控件排在主窗口里它自己的位置上");
+      assert.deepEqual(defaultSizeFor(project, "Page"), { width: 140, height: 32 }, "新放的 Page 用项目控件自己的默认尺寸，不是 A4");
+      // 藏起来的就藏起来：运行时不把它当成一直打开的页面
+      project.scene.nodes.homePage.props = { ...project.scene.nodes.homePage.props, visible: false };
+      assert.equal(new Runtime(project).view("homePage").visible, false);
+      // Page、Group、Part 在界面设计里不是保留名称，平面设计里才是
+      project.logic.conditions = { ...(project.logic.conditions ?? {}), Part: { type: "symbol", expr: "true" } };
+      assert.deepEqual(check(project).filter((p) => p.message.includes("保留名称")), [], "界面设计里条件可以叫 Part");
+      const graphic = await loadProjectFiles(nodeIO(exampleDir), null);
+      graphic.logic.conditions = { ...(graphic.logic.conditions ?? {}), Part: { type: "symbol", expr: "true" } };
+      assert.ok(check(graphic).some((p) => p.level === "error" && p.message.includes("Part") && p.message.includes("保留名称")), "平面设计里 Part 是保留名称");
+    } finally {
+      cleanup(dir);
+    }
+  });
 }
 
-const SETTLE = `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 150))))`;
+const SETTLE =`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 150))))`;
 
 async function editorTests(): Promise<void> {
   const dir = copyExample();
@@ -740,10 +794,106 @@ async function exportTests(): Promise<void> {
   }
 }
 
+/** 界面设计项目的编辑器里，叫 Page、Part、Group 的项目控件和别的控件一样：画一份、点得中、拖得动、双击不去开子项目 */
+async function uiNamesEditorTests(): Promise<void> {
+  const dir = uiProjectWithGraphicNames();
+  process.env.VF_PROJECT = dir;
+  const { createServer } = await import("vite");
+  const port = await freePort();
+  const server = await createServer({
+    root: appRoot,
+    configFile: path.join(appRoot, "vite.config.ts"),
+    server: { port, strictPort: true, host: "127.0.0.1" },
+    logLevel: "silent",
+  });
+  await server.listen();
+  const page = await openHeadless(`http://127.0.0.1:${port}/`, { width: 1600, height: 1000 });
+  const { cdp } = page;
+  const readScene = () => JSON.parse(fs.readFileSync(path.join(dir, "ui/scene.json"), "utf8")) as Scene;
+  const count = (id: string) => cdp.evaluate<number>(`document.getElementById("stage-iframe").contentDocument.querySelectorAll('[data-vf-id="${id}"]').length`);
+  /** 控件在屏幕上的一点（fx、fy 是在控件里的比例） */
+  const at = (id: string, fx = 0.5, fy = 0.5) =>
+    cdp.evaluate<{ x: number; y: number }>(`(() => {
+      const iframe = document.getElementById("stage-iframe");
+      const r = iframe.contentDocument.querySelector('[data-vf-id="${id}"]').getBoundingClientRect(), f = iframe.getBoundingClientRect(), k = f.width / iframe.offsetWidth;
+      return { x: f.left + (r.left + r.width * ${fx}) * k, y: f.top + (r.top + r.height * ${fy}) * k };
+    })()`);
+  const mouse = (type: "mousePressed" | "mouseReleased" | "mouseMoved", x: number, y: number, button: "left" | "right" = "left", clickCount = 1) =>
+    cdp.send("Input.dispatchMouseEvent", { type, x, y, button, clickCount, buttons: type === "mouseReleased" ? 0 : button === "left" ? 1 : 2 });
+  try {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+    let readySince = 0;
+    const deadline = Date.now() + 90000;
+    while (Date.now() - readySince < 1000 || readySince === 0) {
+      assert.ok(Date.now() < deadline, "编辑器 90 秒内没有加载完");
+      const ready = await count("ownGroup").catch(() => 0);
+      if (!ready) readySince = 0;
+      else if (readySince === 0) readySince = Date.now();
+      await wait(100);
+    }
+    await cdp.evaluate(`document.getElementById("zoom-level").click()`);
+    await cdp.evaluate(SETTLE);
+
+    await test("界面设计的编辑器：叫 Page 的控件只画一份、点它就选中它，素材栏里列着这三个项目控件", async () => {
+      assert.equal(await count("homePage"), 1, "没有在主窗口外面再叠一份");
+      const p = await at("homePage");
+      await mouse("mouseMoved", p.x, p.y);
+      await mouse("mousePressed", p.x, p.y);
+      await mouse("mouseReleased", p.x, p.y);
+      await cdp.evaluate(SETTLE);
+      assert.equal(await cdp.evaluate<string>(`document.getElementById("selection-id").value`), "homePage");
+      const palette = await cdp.evaluate<string[]>(`[...document.querySelectorAll("#palette-project .palette-item")].map((e) => e.dataset.type)`);
+      for (const type of ["Page", "Part", "Group"]) assert.ok(palette.includes(type), `素材栏里有项目控件 ${type}：${palette.join(", ")}`);
+    });
+
+    await test("界面设计的编辑器：按住没选中的 Group 控件拖，是挪动它，不是框选", async () => {
+      const before = readScene().nodes.ownGroup.x!;
+      const p = await at("ownGroup", 0.5, 0.5);
+      await mouse("mouseMoved", p.x, p.y);
+      await mouse("mousePressed", p.x, p.y);
+      for (let k = 1; k <= 6; k++) await mouse("mouseMoved", p.x + 8 * k, p.y);
+      await mouse("mouseReleased", p.x + 48, p.y);
+      const deadline2 = Date.now() + 5000;
+      while (readScene().nodes.ownGroup.x === before) {
+        assert.ok(Date.now() < deadline2, "拖完 5 秒内 ownGroup 的位置没有存下来：按成了框选");
+        await wait(100);
+      }
+      assert.ok(readScene().nodes.ownGroup.x! > before);
+    });
+
+    await test("界面设计的编辑器：双击叫 Part 的控件不去开子项目，右键菜单和别的控件一样有“还原为容器”", async () => {
+      const search = await cdp.evaluate<string>(`location.search`);
+      const p = await at("ownPart");
+      await mouse("mouseMoved", p.x, p.y);
+      await mouse("mousePressed", p.x, p.y, "left", 1);
+      await mouse("mouseReleased", p.x, p.y, "left", 1);
+      await mouse("mousePressed", p.x, p.y, "left", 2);
+      await mouse("mouseReleased", p.x, p.y, "left", 2);
+      await cdp.evaluate(SETTLE);
+      assert.equal(await cdp.evaluate<string>(`location.search`), search);
+      const toast = await cdp.evaluate<string>(`document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent`);
+      assert.ok(!toast.includes("子项目"), `没有说子项目的提示：${toast}`);
+      await mouse("mousePressed", p.x, p.y, "right");
+      await mouse("mouseReleased", p.x, p.y, "right");
+      await cdp.evaluate(SETTLE);
+      const items = await cdp.evaluate<string[]>(`[...document.querySelectorAll("#menu *")].filter((e) => e.children.length === 0).map((e) => e.textContent.trim())`);
+      assert.ok(items.includes("还原为容器"), `右键菜单：${items.join(" / ")}`);
+      assert.ok(!items.some((t) => t.includes("子项目")), `右键菜单里没有子项目的命令：${items.join(" / ")}`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    });
+  } finally {
+    await page.close();
+    await server.close();
+    cleanup(dir);
+  }
+}
+
 async function main(): Promise<void> {
   await pureTests();
   await checkTests();
   await editorTests();
+  await uiNamesEditorTests();
   await exportTests();
   console.log(`\n全部 ${passed} 项平面设计测试通过。`);
 }

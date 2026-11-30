@@ -1,5 +1,5 @@
 // 检查设计项目：画布、逻辑、说明、函数、动作和效果之间能不能对上。结果显示在工具的问题栏里，导出前也会检查一遍。
-import { checkGraphic, checkUiKind } from "./checkgraphic.ts";
+import { checkGraphic, checkUiKind, UI_MISPLACED_TYPES } from "./checkgraphic.ts";
 import { dockIdsOfLayout } from "./dock.ts";
 import { parseAssignment, parseExpr, pathsIn } from "./expr.ts";
 import {
@@ -14,6 +14,8 @@ import {
   findMenuItem,
   findStateLeaf,
   getSection,
+  GRAPHIC_ONLY_TYPES,
+  isBuiltinType,
   isBusinessState,
   isPaintEffect,
   isTransitionEffect,
@@ -32,7 +34,10 @@ import {
 /** 步骤出现在哪里：普通事件里，还是业务事件的模拟步骤里。两处的规则不同。 */
 type StepPlace = "normal" | "simulate";
 
-/** 系统保留名称（内置只读状态、事件临时变量、表达式关键字、内置节点类型）：不能用作控件 ID、状态根名、全局条件名或菜单项 ID。 */
+/**
+ * 系统保留名称（内置只读状态、事件临时变量、表达式关键字、内置节点类型）：不能用作控件 ID、状态根名、全局条件名或菜单项 ID。
+ * 这是平面设计用的全集；界面设计不保留平面设计才有的类型名（Page、Group、Part），见 reservedIdentifierNames。
+ */
 export const RESERVED_IDENTIFIER_NAMES = new Set<string>([
   "clock",
   "value",
@@ -49,6 +54,13 @@ export const RESERVED_IDENTIFIER_NAMES = new Set<string>([
   "not",
   ...BUILTIN_TYPES,
 ]);
+
+const UI_RESERVED_IDENTIFIER_NAMES = new Set([...RESERVED_IDENTIFIER_NAMES].filter((name) => !GRAPHIC_ONLY_TYPES.includes(name)));
+
+/** 这类设计的保留名称：界面设计里 Page、Group、Part 不是工具自带的类型，可以拿来当 ID 和名字（和平面设计之前一样） */
+export function reservedIdentifierNames(kind: Project["kind"]): Set<string> {
+  return kind === "graphic" ? RESERVED_IDENTIFIER_NAMES : UI_RESERVED_IDENTIFIER_NAMES;
+}
 
 const FORBIDDEN_DOM_IDENTIFIERS = [
   "document",
@@ -600,7 +612,7 @@ export function check(project: Project): Problem[] {
       }
       continue;
     }
-    if (BUILTIN_TYPES.includes(node.type)) {
+    if (isBuiltinType(node.type, project.kind)) {
       const decl = declFor(project, node.type);
       for (const key of Object.keys(node.props ?? {})) {
         if (key === "visible" || key === "enabled" || key === "open" || key === "modal") continue;
@@ -612,7 +624,8 @@ export function check(project: Project): Problem[] {
     }
     const component = project.components.get(node.type) ?? standardComponentsOf(project.kind).get(node.type);
     if (!component) {
-      error(`控件 ${id} 的类型“${node.type}”在 components/ 或标准控件中找不到`, id);
+      // 界面设计里放了页面、子项目：checkUiKind 已经报了它们只在平面设计里有
+      if (!UI_MISPLACED_TYPES.has(node.type)) error(`控件 ${id} 的类型“${node.type}”在 components/ 或标准控件中找不到`, id);
       continue;
     }
     for (const key of Object.keys(node.props ?? {})) {
@@ -642,8 +655,8 @@ export function check(project: Project): Problem[] {
       error(`控件 ${type}：${comp.error}`);
     }
     // 和工具自带的类型同名：工具会用自带的那个，项目里的这个不会生效
-    const graphicOnly = type === "Page" || type === "Group" || type === "Part";
-    if (BUILTIN_TYPES.includes(type) && (!graphicOnly || project.kind === "graphic")) {
+    // 页面、组、子项目只在平面设计里是自带的：界面设计项目里同名的项目控件照旧可用，不算重名
+    if (isBuiltinType(type, project.kind)) {
       error(`控件 ${type}：类型名和工具自带的类型重名，工具会用自带的那个，请给 components/${comp.folder ?? type} 改个名字`);
     }
     const folder = comp.folder ?? type;
@@ -708,9 +721,10 @@ export function check(project: Project): Problem[] {
   }
 
   // 状态、条件、控件与菜单项的保留名与重名检查
+  const reserved = reservedIdentifierNames(project.kind);
   const stateRoots = Object.keys(logic.state ?? {});
   for (const id of Object.keys(scene.nodes)) {
-    if (RESERVED_IDENTIFIER_NAMES.has(id)) {
+    if (reserved.has(id)) {
       error(`控件 ID“${id}”是系统保留名称，请改名`, id);
     }
   }
@@ -720,18 +734,18 @@ export function check(project: Project): Problem[] {
     }
   }
   for (const id of Object.keys(logic.conditions ?? {})) {
-    if (RESERVED_IDENTIFIER_NAMES.has(id)) error(`全局条件“${id}”是系统保留名称，请改名`);
+    if (reserved.has(id)) error(`全局条件“${id}”是系统保留名称，请改名`);
     if (stateRoots.includes(id) || scene.nodes[id]) error(`全局条件“${id}”与状态根名或控件 ID 重名`);
   }
   for (const root of stateRoots) {
-    if (RESERVED_IDENTIFIER_NAMES.has(root)) error(`状态根名“${root}”是系统保留名称，请改名`);
+    if (reserved.has(root)) error(`状态根名“${root}”是系统保留名称，请改名`);
     if (scene.nodes[root]) error(`状态根名“${root}”与控件 ID 重名`);
   }
   const seenMenuItemIds = new Set<string>();
   const checkMenuItemList = (items: import("./model.ts").MenuItemSpec[] | undefined, ownerNodeId?: string) => {
     walkMenuItems(items, (item) => {
       if (item.kind === "separator" || !item.id) return;
-      if (RESERVED_IDENTIFIER_NAMES.has(item.id)) {
+      if (reserved.has(item.id)) {
         error(`菜单项 ID“${item.id}”是系统保留名称，请改名`, ownerNodeId);
       }
       if (seenMenuItemIds.has(item.id)) {

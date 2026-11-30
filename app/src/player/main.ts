@@ -327,7 +327,7 @@ async function start(state: PlayerState): Promise<void> {
   if (name) document.title = name;
 
   const only = params.get("board");
-  const boards = allWindowIds(scene).filter((id) => scene.nodes[id]?.type === "Page" && (!only || id === only));
+  const boards = allWindowIds(scene, "graphic").filter((id) => scene.nodes[id]?.type === "Page" && (!only || id === only));
   if (boards.length === 0) throw new Error(only ? `找不到页面 ${only}` : "这个项目里没有页面");
 
   const unit = unitOf(scene);

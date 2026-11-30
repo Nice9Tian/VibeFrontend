@@ -13,6 +13,7 @@ import {
   standardComponentsOf,
   unitOf,
   effectsForComponent,
+  isBuiltinType,
   isPaintEffect,
   STANDARD_COMPONENTS,
   type ComponentDecl,
@@ -123,9 +124,14 @@ export function isSafePathSegment(seg: string): boolean {
   return true;
 }
 
-/** 判断一个名字是否为保留的内置节点类型或标准控件名（收藏与改名均不可占用）。 */
-export function isReservedComponentName(name: string): boolean {
-  return BUILTIN_TYPES.includes(name) || STANDARD_COMPONENTS.has(name);
+/**
+ * 判断一个名字是否为保留的内置节点类型或标准控件名（收藏与改名均不可占用）。
+ * kind 是这个名字用在哪类设计的项目里：界面设计里 Page、Group、Part 不是自带的类型，项目自己的控件可以叫这个名字。
+ * 不写时按哪类设计都不能用（收藏的素材会拖进各类设计的项目）。
+ */
+export function isReservedComponentName(name: string, kind?: Project["kind"]): boolean {
+  if (STANDARD_COMPONENTS.has(name)) return true;
+  return kind === undefined ? BUILTIN_TYPES.includes(name) : isBuiltinType(name, kind);
 }
 
 /** 从控件文件表中解析 component.json。 */
@@ -1264,11 +1270,11 @@ async function promptRenameProjectComponent(
   if (!host) return;
   const rawNext = window.prompt("重命名控件类型（字母、数字、下划线）：", oldKey)?.trim() ?? "";
   if (!rawNext || rawNext === oldKey) return;
-  if (!isSafePathSegment(rawNext) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawNext) || isReservedComponentName(rawNext)) {
+  const project = host.getProject();
+  if (!isSafePathSegment(rawNext) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawNext) || isReservedComponentName(rawNext, project.kind ?? "ui")) {
     host.toast("控件类型名不合法，只能使用字母、数字和下划线且不能与内置类型或标准控件重名");
     return;
   }
-  const project = host.getProject();
   if (projectComponents[rawNext] || project.components.has(rawNext)) {
     host.toast(`控件类型“${rawNext}”已存在`);
     return;
@@ -2093,9 +2099,10 @@ export async function renderLibraryPalette(): Promise<void> {
     if (component.error) continue;
     const type = component.decl.type;
     const folder = component.folder ?? type;
+    // 界面设计项目自己叫 Page、Group、Part 的控件照旧列出来（这几个只在平面设计里是自带的）
     if (
-      isReservedComponentName(type) ||
-      isReservedComponentName(folder) ||
+      isReservedComponentName(type, project.kind ?? "ui") ||
+      isReservedComponentName(folder, project.kind ?? "ui") ||
       reconciled.linkedLocalTypes.has(type) ||
       reconciled.linkedLocalTypes.has(folder)
     ) {

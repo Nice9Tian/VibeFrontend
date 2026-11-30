@@ -455,11 +455,22 @@ export const BUILTIN_TYPES = [
   "Part",
 ];
 
-/** 顶层画板的类型：窗口、对话框、页面。 */
-export const BOARD_TYPES = ["Window", "Dialog", "Page"];
+/**
+ * 只有平面设计才自带的类型：页面、组、子项目。界面设计里没有这几种，界面设计项目里同名的是项目自己的控件，照旧可用，
+ * 所以凡是按类型名认这几种的地方，都要先看项目是不是平面设计（isBuiltinType、isBoardType）。
+ */
+export const GRAPHIC_ONLY_TYPES = ["Page", "Group", "Part"];
 
-export function isBoardType(type: string | undefined): boolean {
-  return type !== undefined && BOARD_TYPES.includes(type);
+/** type 在这类设计里是不是工具自带的类型。kind 不写就是界面设计。 */
+export function isBuiltinType(type: string, kind: KindId | undefined | null): boolean {
+  if (!BUILTIN_TYPES.includes(type)) return false;
+  return (kind ?? DEFAULT_KIND) === "graphic" || !GRAPHIC_ONLY_TYPES.includes(type);
+}
+
+/** 顶层画板的类型：窗口、对话框；平面设计还有页面。kind 不写就是界面设计（界面设计项目里叫 Page 的是项目控件，不是画板）。 */
+export function isBoardType(type: string | undefined, kind: KindId | undefined | null): boolean {
+  if (type === "Window" || type === "Dialog") return true;
+  return type === "Page" && (kind ?? DEFAULT_KIND) === "graphic";
 }
 
 // ---------- 效果 ----------
@@ -756,7 +767,8 @@ export function declFor(project: RuntimeProject, type: string): ComponentDecl | 
  * 工具自带的类型和标准控件的默认尺寸是按像素定的，换成画布单位；项目自己的控件按画布单位写，原样用。
  */
 export function defaultSizeFor(project: RuntimeProject, type: string): { width: number; height: number } {
-  if (type === "Page") return PAGE_DECL.defaultSize!;
+  // 界面设计项目里叫 Page 的是项目自己的控件，按它自己的默认尺寸
+  if (type === "Page" && project.kind === "graphic") return PAGE_DECL.defaultSize!;
   const own = project.components.get(type)?.decl.defaultSize;
   if (own) return own;
   const unit = unitOf(project.scene);
@@ -986,7 +998,11 @@ export function remapNodeChildren(n: SceneNode, mapId: (oldId: string) => string
 
 // ---------- 窗口、菜单与排版计算 ----------
 
-export function allWindowIds(scene: Scene): string[] {
+/**
+ * 全部顶层画板：界面设计是窗口和对话框，平面设计是页面。kind 是项目的设计类型，不写就是界面设计：
+ * 界面设计项目里叫 Page 的节点是项目自己的控件，放在窗口里，不是画板。平面设计的调用方一定要传 "graphic"。
+ */
+export function allWindowIds(scene: Scene, kind?: KindId | null): string[] {
   const result: string[] = [];
   const add = (id: string) => {
     if (id && scene.nodes[id] && !result.includes(id)) result.push(id);
@@ -996,7 +1012,7 @@ export function allWindowIds(scene: Scene): string[] {
   add(scene.root);
   for (const id of scene.windows ?? []) add(id);
   for (const [id, n] of Object.entries(scene.nodes)) {
-    if (isBoardType(n.type)) add(id);
+    if (isBoardType(n.type, kind)) add(id);
   }
   return result;
 }
@@ -1402,6 +1418,8 @@ export function computeSceneLayout(
     isVisible?: (id: string) => boolean;
     getProp?: (id: string, prop: string) => Value;
     getDockLayout?: (winId: string) => DockLayoutSpec | undefined;
+    /** 项目的设计类型，决定哪些节点是顶层画板（见 allWindowIds）；不写就是界面设计 */
+    kind?: KindId | null;
   } = {},
 ): Map<string, ComputedBox> {
   const isVisible = options.isVisible ?? (() => true);
@@ -1867,7 +1885,7 @@ export function computeSceneLayout(
     }
   };
 
-  for (const winId of allWindowIds(scene)) {
+  for (const winId of allWindowIds(scene, options.kind)) {
     const winNode = scene.nodes[winId];
     if (!winNode) continue;
     const W = winId === scene.root && options.rootSize ? options.rootSize.width : winNode.width;

@@ -76,9 +76,9 @@ export function pageGuideRects(scene: Scene, boardId: string): PageRect[] {
   return rects;
 }
 
-/** 全部页面，按页序。 */
+/** 全部页面，按页序（平面设计）。 */
 export function pageIds(scene: Scene): string[] {
-  return allWindowIds(scene).filter((id) => scene.nodes[id]?.type === "Page");
+  return allWindowIds(scene, "graphic").filter((id) => scene.nodes[id]?.type === "Page");
 }
 
 /**

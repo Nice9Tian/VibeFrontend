@@ -49,7 +49,6 @@ import {
   allWindowIds,
   appendSection,
   boardOfNode,
-  BUILTIN_TYPES,
   childrenOfNode,
   computeSceneLayout,
   CONTAINER_DECL,
@@ -59,6 +58,7 @@ import {
   effectsForNode,
   EXTERNAL_DECL,
   getSection,
+  isBuiltinType,
   isLayoutPositionedNode,
   isPartitionedWindow,
   isValidIdentifier,
@@ -261,7 +261,7 @@ let currentBoardId: string | null = null;
  */
 function stageRootId(): string {
   if (kind().board.arrange !== "spread") return project.scene.root;
-  const boards = allWindowIds(project.scene);
+  const boards = allWindowIds(project.scene, project.kind);
   if (currentBoardId && boards.includes(currentBoardId)) return currentBoardId;
   return boards[0] ?? project.scene.root;
 }
@@ -321,7 +321,15 @@ function focusBoard(id: string): void {
 /** 是不是画板本身：不能移动、删除、旋转、锁进多选，只能改尺寸。界面设计只有主窗口算，平面设计的每一页都算。 */
 function isBoardRoot(id: string | null | undefined): boolean {
   if (!id) return false;
-  return id === project.scene.root || node(id)?.type === "Page";
+  return id === project.scene.root || isGraphicBuiltin(id, "Page");
+}
+
+/**
+ * 节点是不是平面设计自带的页面、组、子项目。界面设计项目里叫这几个名字的是项目自己的控件，和别的控件一样选、拖、双击，
+ * 所以按类型名认它们的地方都用这个，不直接比 type。
+ */
+function isGraphicBuiltin(id: string | null | undefined, type: "Page" | "Group" | "Part"): boolean {
+  return !!id && kind().id === "graphic" && node(id)?.type === type;
 }
 
 /** 这类设计自带的标准控件。 */
@@ -399,6 +407,7 @@ function layoutHooks(runtime: Runtime) {
     getProp: (nid: string, prop: string) =>
       prop === "currentPage" && mode === "edit" && revealedPages.has(nid) ? shownPage(nid) : (runtime.view(nid).props[prop] ?? null),
     getDockLayout: (wid: string) => runtime.getDockLayout(wid),
+    kind: project.kind,
   };
 }
 
@@ -451,7 +460,7 @@ function hitTest(px: number, py: number): string | null {
     return containsPoint(id, px, py) ? id : null;
   };
   // 平面设计：编辑时全部页面都在画布上；预览时只有正在看的那一页。界面设计：主窗口和叠在上面显示的对话框
-  const winIds = spreadOut() ? pageIds(project.scene) : kind().board.arrange === "spread" ? [stageRootId()] : allWindowIds(project.scene);
+  const winIds = spreadOut() ? pageIds(project.scene) : kind().board.arrange === "spread" ? [stageRootId()] : allWindowIds(project.scene, project.kind);
   return withFrozenLayout(() => {
     for (let i = winIds.length - 1; i >= 0; i--) {
       const winId = winIds[i];
@@ -1741,7 +1750,7 @@ function renderStage(): void {
       boardEls.set(pageId, el);
       stageCanvas.append(el);
     }
-  } else if (root.type === "Page") {
+  } else if (isGraphicBuiltin(rootId, "Page")) {
     // 页面的样式类加在画布上：纸色、纸纹这些整页的样式由项目的样式表决定
     applyBoard(stageCanvas, rootId, root, unit());
     stageCanvas.style.width = "100%";
@@ -1827,7 +1836,7 @@ function buildRootBoard(host: HTMLElement, rootId: string): void {
   for (const child of childrenOf(root)) buildNode(child, host);
   // 界面设计：对话框叠在主窗口上；平面设计预览时别的页面不建
   if (kind().board.arrange === "overlay") {
-    for (const winId of allWindowIds(project.scene)) {
+    for (const winId of allWindowIds(project.scene, project.kind)) {
       if (winId !== rootId) buildNode(winId, host);
     }
   }
@@ -2491,7 +2500,7 @@ function docOfBoard(boardId: string | null): string {
 function boardTitle(id: string): string {
   const n = node(id);
   if (n?.title) return n.title;
-  if (n?.type !== "Page") return id;
+  if (!isGraphicBuiltin(id, "Page")) return id;
   return pageLabel(project.scene, id);
 }
 
@@ -3364,7 +3373,7 @@ interface Anchor {
 /** 按在它里面就能把线挂上去的节点：形状和控件。容器、外部容器面积大，常常只是底板，只能通过边的中点挂。 */
 function interiorAttachable(id: string): boolean {
   const type = node(id)?.type;
-  return !!type && type !== "Container" && type !== "External" && type !== "Window" && type !== "Page" && type !== "Line";
+  return !!type && type !== "Container" && type !== "External" && type !== "Window" && !isGraphicBuiltin(id, "Page") && type !== "Line";
 }
 
 /** 鼠标下面能从内部挂线的节点：最上面、最里面的那个。avoid 是线另一头挂着的节点，不让线两头挂在同一个东西上。 */
@@ -3700,7 +3709,7 @@ overlay.addEventListener("pointerdown", (e) => {
   const id = hitTest(pt.x, pt.y);
   const type = id ? node(id)?.type : undefined;
   // 框选：从空白处、或者从一个还没选中的容器上拖出去（和 Figma 在画框里拖的效果一样）。只点一下不拖，就是选中它
-  if (!id || ((type === "Container" || type === "External" || type === "Group") && !selectedIds.includes(id))) {
+  if (!id || ((type === "Container" || type === "External" || isGraphicBuiltin(id, "Group")) && !selectedIds.includes(id))) {
     // 框在哪一层里选：点到的容器里；摊开时点在某一页的空白处就是这一页，点在页面外面就是全部页面（scope 写空）
     const board = boardAt(pt.x, pt.y);
     if (board && spreadOut()) focusBoard(board);
@@ -4211,7 +4220,7 @@ overlay.addEventListener("dblclick", (e) => {
     }
   }
   const id = hitTest(pt.x, pt.y);
-  if (id && node(id)?.type === "Part") void openPart(id, e.ctrlKey || e.metaKey);
+  if (isGraphicBuiltin(id, "Part")) void openPart(id!, e.ctrlKey || e.metaKey);
   else if (id && isGraphic(id)) openTextEditor(id);
   else if (id && kind().has.richText && node(id)?.type === "Text") openRichTextEditor(id);
 });
@@ -4459,7 +4468,7 @@ function renderBoardBar(): void {
     renderPreviewBar(bar);
     return;
   }
-  const boards = kind().board.arrange === "spread" ? allWindowIds(project.scene) : [];
+  const boards = kind().board.arrange === "spread" ? allWindowIds(project.scene, project.kind) : [];
   bar.hidden = boards.length === 0;
   if (bar.hidden) {
     bar.replaceChildren();
@@ -4546,7 +4555,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (kind().board.arrange !== "spread" || (e.key !== "PageUp" && e.key !== "PageDown")) return;
-  const boards = allWindowIds(project.scene);
+  const boards = allWindowIds(project.scene, project.kind);
   const next = boards[boards.indexOf(stageRootId()) + (e.key === "PageDown" ? 1 : -1)];
   if (next) {
     e.preventDefault();
@@ -5520,7 +5529,7 @@ function showMenu(x: number, y: number, id: string): void {
         { label: node(id)?.type === "Line" ? "编辑文字" : "编辑文字（双击）", action: () => openTextEditor(id) },
         { label: "存为预设", action: () => void saveAsPreset(id) },
       );
-    } else if (node(id)?.type === "Part") {
+    } else if (isGraphicBuiltin(id, "Part")) {
       items.push(
         { label: "打开子项目（双击）", action: () => void openPart(id, false) },
         { label: "在新标签页打开子项目", action: () => void openPart(id, true) },
@@ -6154,7 +6163,7 @@ function renderPalette(): void {
     }
     el.title = `${title}${title ? "\n" : ""}拖进设计窗口；或者点一下，再在设计窗口里拖出大小`;
     el.addEventListener("pointerdown", (e) => startPaletteDrag(e, type));
-    if (!BUILTIN_TYPES.includes(type)) {
+    if (!isBuiltinType(type, project.kind)) {
       el.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         openMenu(e.clientX, e.clientY, [
@@ -6328,7 +6337,7 @@ function renderLayers(): void {
     // 列表里越靠上的在画面里越靠前
     if (!collapsed) for (const child of [...children].reverse()) visit(child, depth + 1);
   };
-  for (const winId of allWindowIds(project.scene)) visit(winId, 0);
+  for (const winId of allWindowIds(project.scene, project.kind)) visit(winId, 0);
   $("layers").replaceChildren(...rows);
 }
 

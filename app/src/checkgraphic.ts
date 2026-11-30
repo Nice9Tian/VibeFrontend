@@ -9,6 +9,12 @@ import { isValidPartPath, MAX_PART_DEPTH, partBoard, partRefOf, referencedParts 
 /** 只有界面设计才有的节点类型，放进平面设计里没有意义。 */
 const UI_ONLY_TYPES = new Set(["Window", "Dialog", "Dock", "External", ...Object.keys(LAYOUT_TYPE_KINDS)]);
 
+/**
+ * 平面设计的页面和子项目：界面设计项目里放了（又没有同名的项目控件）时由 checkUiKind 报出来，
+ * 共用检查（check.ts）就不再报一遍“控件类型找不到”。组（Group）不在这里：界面设计里常有叫 Group 的项目控件，忘了建文件夹时按普通的找不到报。
+ */
+export const UI_MISPLACED_TYPES = new Set(["Page", "Part"]);
+
 export function checkGraphic(project: Project): Problem[] {
   const problems: Problem[] = [];
   const error = (message: string, nodeId?: string) => problems.push({ level: "error", message, nodeId });
@@ -20,7 +26,7 @@ export function checkGraphic(project: Project): Problem[] {
     error(`ui/scene.json 的 unit 写的是 ${JSON.stringify(scene.unit)}，只能是 "mm" 或 "px"；现在按像素处理`);
   }
 
-  const boards = allWindowIds(scene);
+  const boards = allWindowIds(scene, "graphic");
   const pages = boards.filter((id) => scene.nodes[id]?.type === "Page");
   if (pages.length === 0) error("平面设计项目至少要有一个页面（类型为 Page 的顶层节点，并列在 ui/scene.json 的 boards 里）");
   for (const id of scene.boards ?? []) {
@@ -123,11 +129,14 @@ function checkPartNode(project: Project, id: string, error: (m: string, n?: stri
   }
 }
 
-/** 界面设计项目里出现了页面：提醒一下，免得误以为能用。 */
+/**
+ * 界面设计项目里出现了页面、子项目：提醒一下，免得误以为能用。
+ * 项目自己有同名的控件（components/Page/ 这样的）时，那是项目控件，照旧可用，不报。
+ */
 export function checkUiKind(project: Project): Problem[] {
   const problems: Problem[] = [];
   for (const [id, node] of Object.entries(project.scene.nodes)) {
-    if (node.type === "Page" || node.type === "Part") {
+    if (UI_MISPLACED_TYPES.has(node.type) && !project.components.has(node.type)) {
       problems.push({ level: "error", message: `节点 ${id} 的类型 ${node.type} 只在平面设计里有；要做平面设计，把 project.json 的 kind 写成 "graphic"`, nodeId: id });
     }
   }
