@@ -59,6 +59,39 @@ export async function notifyMainWindowSelect(id: string): Promise<void> {
   }
 }
 
+/** 桌面版独立预览窗口上次按哪个地址开的。记在主窗口的 sessionStorage 里：主窗口换（子）项目是整页跳转，模块里的变量留不住 */
+const PREVIEW_URL_KEY = "vf.previewWindowUrl";
+
+function lastPreviewWindowUrl(): string | null {
+  try {
+    return sessionStorage.getItem(PREVIEW_URL_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function rememberPreviewWindowUrl(url: string): void {
+  try {
+    sessionStorage.setItem(PREVIEW_URL_KEY, url);
+  } catch {
+    // 记不住时，下次按“不知道开的是哪个”关掉重开
+  }
+}
+
+/** 关掉独立预览窗口，等它真的没了（同名的窗口还在就建不了新的）。两秒后还在就返回 false */
+async function closePreviewWindow(win: WebviewWindow): Promise<boolean> {
+  try {
+    await win.close();
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < 50; i++) {
+    if (!(await WebviewWindow.getByLabel("preview"))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return false;
+}
+
 /**
  * 打开或聚焦独立预览窗口。平面设计打开的是播放页（player.html），和导出的网页一样：能套书、电脑、手机的外框，也能一页页排开。
  * 界面设计打开的是编辑器的预览模式；device 是现在预览用的设备，套外框时窗口开大一点，设备缩放到装下整个窗口。
@@ -85,7 +118,9 @@ export async function openStandalonePreviewWindow(project: Project, device = "pl
   if (inTauri) {
     try {
       const existing = await WebviewWindow.getByLabel("preview");
-      if (existing) {
+      // 开着的预览窗口里可能是别的项目或子项目：主窗口换（子）项目是整页跳转，预览窗口不会跟着换。
+      // 地址和这次要开的一样才接着用，不一样（或不知道）就关掉按新地址重开
+      if (existing && (lastPreviewWindowUrl() === pageUrl || !(await closePreviewWindow(existing)))) {
         await existing.setTitle(title).catch(() => {});
         await existing.setSize(new LogicalSize(width, height)).catch(() => {});
         await existing.unminimize().catch(() => {});
@@ -93,6 +128,7 @@ export async function openStandalonePreviewWindow(project: Project, device = "pl
         await existing.setFocus().catch(() => {});
         return;
       }
+      rememberPreviewWindowUrl(pageUrl);
       const win = new WebviewWindow("preview", {
         url: pageUrl,
         title,

@@ -223,7 +223,7 @@ node scripts/compare-layout.ts <设计项目文件夹> <Qt可执行文件路径>
 | `scripts/test-workspace.ts` | 多项目开发接口的测试：项目清单（含清单写坏时不覆盖）、`?root=` 隔离、越界和跨站防护、别的机器直接发的写请求（`npm run test:workspace`） |
 | `scripts/test-parts.ts` | 子项目、项目面板和工作区的测试：拆成子项目、总项目跟着变、导出带子项目、面板关掉再打开、素材搜索（`npm run test:parts`） |
 | `scripts/test-env.ts` | 起开发服务器的测试第一行 import 它：项目清单写到临时文件，不碰用户自己的 |
-| `scripts/test-preview-logic.ts` | 页面排布、翻书配页、设备几何的纯函数测试（`npm run test:preview-logic`） |
+| `scripts/test-preview-logic.ts` | 页面排布、翻书配页、设备几何的纯函数测试，以及桌面版独立预览窗口怎么开、用模拟的 Tauri 窗口接口（`npm run test:preview-logic`） |
 | `scripts/test-preview.ts` | 预览设备的测试（无头浏览器）：编辑器的预览、播放页（独立预览）、导出的网页、界面设计的独立预览窗口里的书翻页、手机、电脑的窗口和任务栏、原样、设置存下来；导出的网页只从自己的文件夹取东西（`npm run test:preview`） |
 | `src-tauri/src/lib.rs` | Rust 系统层：读、写、列目录、监听，以及把项目文件夹当网站的 `vfproject` 协议 |
 | `src-tauri/src/watch_paths.rs` | 文件监听报来的路径换成相对于项目文件夹的写法（删掉的文件也换算得出来），带单元测试 |

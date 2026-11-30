@@ -1,4 +1,4 @@
-// 页面画布排布（boardlayout）、翻书分屏（bookview）与预览设备几何（devices）的纯函数测试。
+// 页面画布排布（boardlayout）、翻书分屏（bookview）与预览设备几何（devices）的纯函数测试；最后是桌面版独立预览窗口怎么开（模拟 Tauri 的窗口接口）。
 import assert from "node:assert/strict";
 import { boardGap, boardWorldBounds, boardWorldLayout, boardWorldOrigin } from "../src/boardlayout.ts";
 import { boardAnchor, bookViewIndexOfBoard, bookViewIndexOfPage, bookViews, deviceViews, playingViews, screenIndexForAnchor, sheetPiece } from "../src/bookview.ts";
@@ -587,12 +587,96 @@ async function dockTests(): Promise<void> {
   });
 }
 
+// 桌面版（Tauri）的“▶ 独立预览”：窗口接口用 @tauri-apps/api 自带的 mockIPC 模拟。
+// 要在加载 previewwindow.ts 之前装好 window，它在加载时就判断是不是桌面版，所以放在最后跑、跑完拆掉。
+async function previewWindowTests(): Promise<void> {
+  const g = globalThis as Record<string, unknown>;
+  const saved = ["window", "location", "sessionStorage"].map((key) => [key, Object.getOwnPropertyDescriptor(g, key)] as const);
+  const define = (key: string, value: unknown) => Object.defineProperty(g, key, { value, configurable: true, writable: true });
+  const store = new Map<string, string>();
+  define("window", globalThis);
+  define("sessionStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+  });
+  define("location", new URL("http://tauri.localhost/"));
+  const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
+  const windows = new Set(["main"]);
+  const log: string[] = [];
+  mockIPC((cmd, args) => {
+    const a = (args ?? {}) as { label?: string; options?: { label: string; url: string } };
+    if (cmd === "plugin:window|get_all_windows") return [...windows];
+    if (cmd === "plugin:webview|create_webview_window") {
+      const o = a.options!;
+      // 同名窗口还没关掉时 Tauri 建不了新的
+      if (windows.has(o.label)) {
+        log.push(`create-failed ${o.label}`);
+        throw new Error(`a webview with label \`${o.label}\` already exists`);
+      }
+      windows.add(o.label);
+      log.push(`create ${o.label} ${o.url}`);
+      return null;
+    }
+    if (cmd === "plugin:window|close") {
+      log.push(`close ${a.label}`);
+      // 真的窗口是过一会儿才没的
+      setTimeout(() => windows.delete(a.label!), 30);
+      return null;
+    }
+    if (cmd === "plugin:window|set_focus") log.push(`focus ${a.label}`);
+    return null;
+  });
+  try {
+    const { openStandalonePreviewWindow } = await import("../src/previewwindow.ts");
+    const project = {
+      kind: "graphic",
+      name: "作品集",
+      scene: { root: "root", nodes: { root: { id: "root", type: "Board", title: "作品集", width: 210, height: 297 } } },
+    } as unknown as Parameters<typeof openStandalonePreviewWindow>[0];
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    await test("独立预览（桌面版）：第一次按总项目的地址开窗口", async () => {
+      await openStandalonePreviewWindow(project);
+      await settle();
+      assert.deepEqual(log.splice(0), ["create preview player.html"]);
+    });
+
+    await test("独立预览（桌面版）：地址没变时接着用开着的窗口，不关掉重开", async () => {
+      await openStandalonePreviewWindow(project);
+      await settle();
+      assert.deepEqual(log.splice(0), ["focus preview"]);
+    });
+
+    await test("回归（PR #19 审查 C1）：主窗口换到子项目后再点独立预览，预览窗口按子项目的地址重开", async () => {
+      define("location", new URL("http://tauri.localhost/?part=parts/x"));
+      await openStandalonePreviewWindow(project);
+      await settle();
+      assert.deepEqual(log.splice(0), ["close preview", "create preview player.html?part=parts%2Fx"]);
+      assert.ok(windows.has("preview"));
+    });
+
+    await test("独立预览（桌面版）：不知道开着的窗口是哪个地址（换了主窗口的会话）时也关掉重开", async () => {
+      store.clear();
+      await openStandalonePreviewWindow(project);
+      await settle();
+      assert.deepEqual(log.splice(0), ["close preview", "create preview player.html?part=parts%2Fx"]);
+    });
+  } finally {
+    clearMocks();
+    for (const [key, desc] of saved) {
+      if (desc) Object.defineProperty(g, key, desc);
+      else delete g[key];
+    }
+  }
+}
+
 async function main(): Promise<void> {
   await boardLayoutTests();
   await bookViewTests();
   await deviceTests();
   await dockTests();
   await pdfTests();
+  await previewWindowTests();
   console.log(`\n全部 ${passed} 项画布排布与预览几何测试通过。`);
 }
 
