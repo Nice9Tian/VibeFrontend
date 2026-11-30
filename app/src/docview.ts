@@ -6,6 +6,7 @@
 // - 原始 HTML 块显示为“请在源码模式中编辑”，保存时原样保留。
 
 import { invoke } from "@tauri-apps/api/core";
+import { projectFilePath, projectUrl } from "./fs.ts";
 
 const DOC_MODE_KEY = "vf.docMode";
 
@@ -482,13 +483,14 @@ export function resolveDocImageRelPath(safeSrc: string, docPath?: string): strin
 /**
  * 把相对于文档所在目录的图片路径解析为浏览器可加载的地址，
  * 同时在 data-md-src 中保留原始相对路径以便往返。
+ * 地址是正在编辑的项目里的文件网址（项目面板打开的别的项目、子项目都算上），和其他文件读写走同一套换算。
  */
 export function resolveDocImageSrc(safeSrc: string, docPath?: string): string {
   if (!safeSrc) return "";
   if (/^(?:https?:|mailto:|data:|blob:|\/|#)/i.test(safeSrc)) return safeSrc;
   const relPath = resolveDocImageRelPath(safeSrc, docPath);
   if (!relPath) return "";
-  return `/__fs/read?path=${encodeURIComponent(relPath)}`;
+  return projectUrl(projectFilePath(relPath));
 }
 
 function hasTauriRuntime(): boolean {
@@ -524,7 +526,8 @@ export async function hydrateDocImagesInElement(
       const relPath = img.getAttribute("data-doc-rel") ?? "";
       if (!relPath || resolveDocImageRelPath(relPath, "") !== relPath || !docAssetMimeType(relPath)) return;
       try {
-        const dataUrl = await loader(relPath);
+        // data-doc-rel 是编辑器里的路径，打开子项目时换算到子项目文件夹
+        const dataUrl = await loader(projectFilePath(relPath));
         if (dataUrl && /^data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(dataUrl)) {
           img.setAttribute("src", dataUrl);
         }

@@ -38,8 +38,8 @@ export function currentPart(): string | null {
   return part && isValidPartPath(part) ? part : null;
 }
 
-/** 编辑器里的路径 → 总项目文件夹里的路径（打开子项目时，项目自己的文件在子项目文件夹里） */
-function resolve(path: string): string {
+/** 编辑器里的路径 → 总项目文件夹里的路径（打开子项目时，项目自己的文件在子项目文件夹里）。读写文件和拼项目文件的网址都先经过它 */
+export function projectFilePath(path: string): string {
   return mapPartPath(path, currentPart());
 }
 
@@ -73,7 +73,9 @@ async function devFetch(endpoint: string, path = "", init?: RequestInit, allow40
 export function projectBaseUrl(): string {
   if (!inTauri) {
     const root = currentRootId();
-    return root ? `${location.origin}/__p/${encodeURIComponent(root)}/` : `${location.origin}/__project/`;
+    // 没有网页地址（命令行里跑的测试）时给相对地址
+    const origin = typeof location !== "undefined" ? location.origin : "";
+    return root ? `${origin}/__p/${encodeURIComponent(root)}/` : `${origin}/__project/`;
   }
   // Tauri 的自定义协议在 Windows 和 Android 上是 http://<协议名>.localhost/，其他平台是 <协议名>://localhost/
   return /Windows|Android/i.test(navigator.userAgent) ? "http://vfproject.localhost/" : "vfproject://localhost/";
@@ -94,9 +96,9 @@ export async function projectRoot(): Promise<string> {
 export async function readText(path: string): Promise<string | null> {
   let text: string | null;
   if (inTauri) {
-    text = await tauriInvoke<string | null>("read_text", { path: resolve(path) });
+    text = await tauriInvoke<string | null>("read_text", { path: projectFilePath(path) });
   } else {
-    const res = await devFetch("read", resolve(path), undefined, true);
+    const res = await devFetch("read", projectFilePath(path), undefined, true);
     text = res.status === 404 ? null : await res.text();
   }
   return text === null ? null : text.replace(/\r\n/g, "\n");
@@ -128,7 +130,7 @@ export async function writesSettled(): Promise<void> {
 }
 
 export function writeText(path: string, content: string): Promise<void> {
-  const real = resolve(path);
+  const real = projectFilePath(path);
   return enqueueFileChange(real, async () => {
     if (inTauri) return tauriInvoke<void>("write_text", { path: real, content });
     await devFetch("write", real, { method: "POST", body: content });
@@ -136,7 +138,7 @@ export function writeText(path: string, content: string): Promise<void> {
 }
 
 export function removeFile(path: string): Promise<void> {
-  const real = resolve(path);
+  const real = projectFilePath(path);
   return enqueueFileChange(real, async () => {
     if (inTauri) return tauriInvoke<void>("remove_file", { path: real });
     await devFetch("remove", real, { method: "POST" });
@@ -144,8 +146,8 @@ export function removeFile(path: string): Promise<void> {
 }
 
 export async function listDir(path: string): Promise<DirEntry[]> {
-  if (inTauri) return tauriInvoke<DirEntry[]>("list_dir", { path: resolve(path) });
-  return (await devFetch("list", resolve(path))).json();
+  if (inTauri) return tauriInvoke<DirEntry[]>("list_dir", { path: projectFilePath(path) });
+  return (await devFetch("list", projectFilePath(path))).json();
 }
 
 /**

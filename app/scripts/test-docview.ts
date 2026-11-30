@@ -141,7 +141,7 @@ test("小节内的 <!-- 🔒 --> 仅锁定所在小节，不影响同文件其�
 // 8. 相对路径图片按文档所在目录解析，且 data-md-src 保留原始相对路径
 test("相对路径图片按文档所在目录解析 src，同时 data-md-src 保留原始相对路径", () => {
   const html = inlineMarkdownToHtml("![示意](../assets/a.png)", "docs/按钮.md");
-  assert.ok(html.includes('src="/__fs/read?path=assets%2Fa.png"'), `应按 docs/ 目录解析相对路径: ${html}`);
+  assert.ok(html.includes('src="/__project/assets/a.png"'), `应按 docs/ 目录解析相对路径: ${html}`);
   assert.ok(html.includes('data-md-src="../assets/a.png"'), `data-md-src 应保留原始相对路径: ${html}`);
 });
 
@@ -209,6 +209,48 @@ test("回归：相对路径二进制 PNG/JPG 在 Tauri 桌面版与开发模式�
     "vite.config.ts 的 /__fs/read 不应再用 UTF-8 文本模式读取二进制图片",
   );
   assert.ok(viteConfigText.includes("image/png") && viteConfigText.includes("image/jpeg"), "vite.config.ts 应返回二进制图片 MIME 类型");
+});
+
+// 10. [回归测试 - PR #19 审查 C2] 在项目面板打开的别的项目（?root=）和子项目（?part=）里，文档图片从正在编辑的那个项目读
+test("回归：?root= 与 ?part= 下文档图片的地址指向正在编辑的项目和子项目", async () => {
+  const g = globalThis as { location?: unknown };
+  const saved = Object.getOwnPropertyDescriptor(g, "location");
+  const setLocation = (href: string) =>
+    Object.defineProperty(g, "location", { value: new URL(href), configurable: true, writable: true });
+  try {
+    // 别的项目：地址走 /__p/<id>/，不能再落到默认项目
+    setLocation("http://localhost:1420/?root=b0b0b0b0b0b0");
+    const htmlRoot = inlineMarkdownToHtml("![](img/x.png)", "docs/page1.md");
+    assert.ok(htmlRoot.includes('src="http://localhost:1420/__p/b0b0b0b0b0b0/docs/img/x.png"'), `应按 ?root= 指向的项目取图: ${htmlRoot}`);
+    assert.ok(htmlRoot.includes('data-doc-rel="docs/img/x.png"'), `data-doc-rel 仍是编辑器里的路径: ${htmlRoot}`);
+
+    // 子项目：docs/ 属于子项目自己，换算到 parts/<名字>/docs/；assets/ 用总项目的，不换算
+    setLocation("http://localhost:1420/?root=b0b0b0b0b0b0&part=parts/x");
+    const htmlPart = inlineMarkdownToHtml("![](img/x.png)", "docs/page1.md");
+    assert.ok(htmlPart.includes('src="http://localhost:1420/__p/b0b0b0b0b0b0/parts/x/docs/img/x.png"'), `应换算到子项目文件夹: ${htmlPart}`);
+    const htmlShared = inlineMarkdownToHtml("![](../assets/a.png)", "docs/page1.md");
+    assert.ok(htmlShared.includes('src="http://localhost:1420/__p/b0b0b0b0b0b0/assets/a.png"'), `总项目的素材不换算: ${htmlShared}`);
+
+    // 默认项目里的子项目
+    setLocation("http://localhost:1420/?part=parts/x");
+    const htmlDefaultPart = inlineMarkdownToHtml("![](img/x.png)", "docs/page1.md");
+    assert.ok(htmlDefaultPart.includes('src="http://localhost:1420/__project/parts/x/docs/img/x.png"'), `默认项目的子项目: ${htmlDefaultPart}`);
+
+    // 桌面版按 data-doc-rel 读图时，也经过同样的子项目换算
+    const asked: string[] = [];
+    const img = {
+      getAttribute: (k: string) => (k === "data-doc-rel" ? "docs/img/x.png" : null),
+      setAttribute: () => undefined,
+    };
+    await hydrateDocImagesInElement({ querySelectorAll: () => [img] } as unknown as ParentNode, async (rel) => {
+      asked.push(rel);
+      return null;
+    });
+    assert.deepEqual(asked, ["parts/x/docs/img/x.png"]);
+  } finally {
+    if (saved) Object.defineProperty(g, "location", saved);
+    else delete g.location;
+  }
 });
 
 for (const item of queue) {
