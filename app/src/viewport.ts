@@ -259,6 +259,17 @@ function endPan(): void {
   elements().scroll.classList.remove("panning");
 }
 
+/** 把平移和缩放接到设计窗口（iframe）的文档上；initViewport 之后才有 */
+let bindStage: (() => void) | null = null;
+
+/**
+ * 设计窗口的 iframe 换过（项目脚本变了，main.ts 换了一个干净的运行环境）之后调用：
+ * 把 Ctrl + 滚轮缩放、中键和空格拖动平移、缩放快捷键接到新的文档上。接过的不会重复接；视角还没启用时什么都不做，启用时自己会接。
+ */
+export function bindStageIframe(): void {
+  bindStage?.();
+}
+
 export function initViewport(): void {
   const { scroll, frame } = elements();
   buildZoomBar();
@@ -363,10 +374,17 @@ export function initViewport(): void {
     scroll.classList.remove("pan-ready");
   });
   // 切到别的窗口时，空格可能按下了没有松开的消息
+  // 设计窗口是一个 iframe，里面的鼠标和键盘不会传到外面，要在它的文档上再接一遍。
+  // 项目脚本变了时 main.ts 会把 iframe 整个换掉（新的运行环境），所以按元素、按文档各记一次，换上来的新 iframe 也接上（见 bindStageIframe）
   const bindIframeDoc = () => {
     const iframe = document.getElementById("stage-iframe") as HTMLIFrameElement | null;
-    const doc = iframe?.contentDocument;
-    if (!iframe || !doc || (doc as unknown as { __vfViewportBound?: boolean }).__vfViewportBound) return;
+    if (!iframe) return;
+    if (!(iframe as unknown as { __vfViewportLoadBound?: boolean }).__vfViewportLoadBound) {
+      (iframe as unknown as { __vfViewportLoadBound?: boolean }).__vfViewportLoadBound = true;
+      iframe.addEventListener("load", bindIframeDoc);
+    }
+    const doc = iframe.contentDocument;
+    if (!doc || (doc as unknown as { __vfViewportBound?: boolean }).__vfViewportBound) return;
     (doc as unknown as { __vfViewportBound?: boolean }).__vfViewportBound = true;
     const toOuterXY = (clientX: number, clientY: number) => {
       const rect = iframe.getBoundingClientRect();
@@ -452,8 +470,8 @@ export function initViewport(): void {
       scroll.classList.remove("pan-ready");
     });
   };
+  bindStage = bindIframeDoc;
   bindIframeDoc();
-  document.getElementById("stage-iframe")?.addEventListener("load", bindIframeDoc);
 
   window.addEventListener("blur", () => {
     spaceHeld = false;

@@ -182,7 +182,7 @@ import {
 } from "./transform";
 import { snapMove, snapPoint, snapResize, type Guide, type SnapOptions } from "./snap";
 import { activePage, hiddenPages, pagesToReveal } from "./stackview";
-import { centerView, onZoomChange, panToSelection, restoreViewState, setSelectionRectSource, setZoom, viewState, viewZoom, zoomToFit, zoomToRect, zoomToSelection } from "./viewport";
+import { bindStageIframe, centerView, onZoomChange, panToSelection, restoreViewState, setSelectionRectSource, setZoom, viewState, viewZoom, zoomToFit, zoomToRect, zoomToSelection } from "./viewport";
 import { boardAnchor, bookViewIndexOfBoard, bookViews, deviceViews, screenIndexForAnchor, sheetPiece as bookSheetPiece, type ScreenView } from "./bookview";
 import { desktopClient, desktopWorkArea, isDeviceId, pdfPageGap, pdfPageInView, pdfPageScale, PHONE_MODELS, phoneModel, previewChoiceLabel, previewChoices, resolvePreviewChoice, type DeviceId, type PreviewChoice, type Rect as DeviceRect, type Size } from "./devices";
 import { iconColorFor, mountBook, mountDesktop, mountPhone, placeSheets, playSlide, playTurn, turnSnapshot, type DeviceStage } from "./deviceframe";
@@ -1657,6 +1657,8 @@ function ensureStageIframe(): HTMLElement {
       if (mode === "preview" && !e.altKey) previewRuntime?.dispatch(null, "window.click");
     });
   }
+  // 视角的平移和缩放（viewport.ts）也要接到这个文档上：换过运行环境之后这是一个新的 iframe
+  bindStageIframe();
   return canvas;
 }
 

@@ -634,6 +634,17 @@ async function editorTests(): Promise<void> {
       assert.equal((after.match(/L/g) ?? []).length, 12, "用的是改过的脚本");
       const overlay = await cdp.evaluate<boolean>(`Boolean(document.getElementById("overlay")?.isConnected)`);
       assert.ok(overlay, "编辑层还在");
+      // 换上的是一个新的设计窗口文档：视角的快捷操作也要接到它上面（预览时鼠标和键盘直接落在设计窗口里）
+      const zoomLabel = `document.getElementById("zoom-level").textContent`;
+      const zoomBefore = await cdp.evaluate<string>(zoomLabel);
+      await cdp.evaluate(
+        `document.getElementById("stage-iframe").contentDocument.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -300, clientX: 20, clientY: 20, bubbles: true, cancelable: true }))`,
+      );
+      await cdp.evaluate(SETTLE);
+      assert.notEqual(await cdp.evaluate<string>(zoomLabel), zoomBefore, "换了运行环境以后，在设计窗口里按住 Ctrl 滚滚轮还能缩放");
+      await cdp.evaluate(`document.getElementById("stage-iframe").contentDocument.dispatchEvent(new KeyboardEvent("keydown", { key: "0", code: "Digit0", ctrlKey: true, bubbles: true, cancelable: true }))`);
+      await cdp.evaluate(SETTLE);
+      assert.equal(await cdp.evaluate<string>(zoomLabel), "100%", "换了运行环境以后，在设计窗口里按 Ctrl + 0 还能回到 100%");
     });
 
     await test("预览：项目控件按时间动，回到编辑停在静帧；项目脚本的相对引用能用", async () => {
