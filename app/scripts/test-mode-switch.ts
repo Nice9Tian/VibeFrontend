@@ -5,6 +5,8 @@
 // 1. 中间栏占着画布上方的空间，切到预览时换一组按钮，栏的高度一变，画布区域就跟着变；
 // 2. 预览模式把设计窗口的边框加粗，窗口尺寸一变，里面的内容就挪了。
 // 所以预览时要改外观，只能用不占尺寸的办法（颜色、box-shadow），不要改边框粗细、内外边距或显隐占位的元素。
+//
+// 同一个编辑器里顺带看右侧页签：打开时停在哪个页签、顺序对不对；YAML 自动保存后整个编辑器重画，YAML 框的滚动位置不能跳。
 import "./test-env.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -210,6 +212,40 @@ async function main(): Promise<void> {
     assert.ok(checked > 0, "没有量到任何控件，测试没有起作用");
     assert.deepEqual(failures.slice(0, 12), [], `切换模式时位置变了，共 ${failures.length} 处`);
     console.log(`\n全部通过：切换模式时位置没有变化（共比较 ${checked} 个控件）。`);
+
+    // YAML 页签：选中的控件有条目时，打开页签滚到它那里；之后在文件别处打字，自动保存后重画，滚动位置不能跳回那个控件
+    await page.evaluate(`document.getElementById("layers-expand").click()`);
+    await page.evaluate(SETTLE);
+    await page.evaluate(`document.querySelector('#layers .layer[data-id="newProjectBtn"]').click()`);
+    await page.evaluate(`document.getElementById("tab-yaml").click()`);
+    await page.evaluate(SETTLE);
+    const yaml = `document.getElementById("yaml-text")`;
+    const opened = await page.evaluate<{ top: number; client: number; height: number }>(`(() => { const t = ${yaml}; return { top: t.scrollTop, client: t.clientHeight, height: t.scrollHeight }; })()`);
+    assert.ok(opened.client > 0 && opened.height > opened.client * 2, `YAML 框要看得见、内容要比框长：${JSON.stringify(opened)}`);
+    assert.ok(opened.top > 0, "打开 YAML 页签时滚到了选中控件的条目");
+    // 滚到最后，在最后一行后面加一行注释（和用户打字一样触发自动保存）
+    const bottom = await page.evaluate<number>(`(() => {
+      const t = ${yaml};
+      t.scrollTop = t.scrollHeight;
+      t.focus();
+      t.setSelectionRange(t.value.length, t.value.length);
+      t.setRangeText("\\n# 在别处打字", t.value.length, t.value.length, "end");
+      t.dispatchEvent(new Event("input", { bubbles: true }));
+      return t.scrollTop;
+    })()`);
+    assert.ok(bottom > opened.top, "滚到了比选中控件的条目更靠后的地方");
+    const logicFile = path.join(designDir, "logic/app.logic.yaml");
+    const saveDeadline = Date.now() + 10000;
+    while (!fs.readFileSync(logicFile, "utf8").includes("# 在别处打字")) {
+      assert.ok(Date.now() < saveDeadline, "10 秒内 YAML 没有自动保存");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    // 存完会重新读项目、重画整个编辑器
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await page.evaluate(SETTLE);
+    const after = await page.evaluate<number>(`${yaml}.scrollTop`);
+    assert.equal(after, bottom, "自动保存重画之后，YAML 框还停在刚才打字的地方");
+    console.log("PASS YAML 页签：自动保存重画之后滚动位置不变");
   } finally {
     cdp?.close();
     await browser?.close();

@@ -6500,7 +6500,8 @@ let fitRightTabs: (() => void) | null = null;
 /** 右侧全部页签的代号。每类设计用其中的几个，见 kinds.ts 的 tabs。 */
 const RIGHT_TABS = ["props", "layout", "menu", "state", "doc", "yaml", "events"] as const;
 
-function showRightTab(tab: string): void {
+/** 切到右侧的一个页签。切到 YAML 时滚到选中控件的条目；scrollToSelection 为 false 时不动 YAML 框的滚动位置 */
+function showRightTab(tab: string, scrollToSelection = true): void {
   const allowed: readonly string[] = kind().tabs;
   // 要切到的页签这类设计没有，就留在第一个有的页签上
   const target = allowed.includes(tab) ? tab : (allowed[0] ?? "doc");
@@ -6515,7 +6516,7 @@ function showRightTab(tab: string): void {
     if (p) p.hidden = target !== id;
   }
   fitRightTabs?.();
-  if (target === "yaml" && selectedId) scrollYamlTo(`  ${selectedId}:`);
+  if (scrollToSelection && target === "yaml" && selectedId) scrollYamlTo(`  ${selectedId}:`);
 }
 
 /** 现在开着的是右侧哪个页签。 */
@@ -6526,7 +6527,11 @@ function currentRightTab(): string {
   return "doc";
 }
 
-/** 按设计类型摆好页签的顺序和显隐。项目的设计类型变了（改了 project.json）也调用它。 */
+/**
+ * 按设计类型摆好页签的顺序和显隐。项目的设计类型变了（改了 project.json）也调用它。
+ * 每次重画（renderAll，包括 YAML 自动保存之后）都会走到这里：留在原来的页签上，不把 YAML 框滚回选中的控件，
+ * 用户可能正在文件的别处打字。
+ */
 function syncRightTabs(): void {
   const tabs = document.querySelector<HTMLElement>("#right .tabs");
   if (!tabs) return;
@@ -6537,7 +6542,7 @@ function syncRightTabs(): void {
     if (anchor) anchor.before(t);
     else tabs.append(t);
   }
-  showRightTab(currentRightTab());
+  showRightTab(currentRightTab(), false);
 }
 
 function noteWithButton(note: HTMLElement, text: string, label?: string, action?: () => void): void {
