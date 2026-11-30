@@ -1,13 +1,11 @@
 // 无头浏览器的共用部分：起一个不带任何扩展的 Chrome 或 Edge 实例、用调试协议和页面说话。
 // 导出 PDF 和图片（export-print.ts）以及平面设计的测试（test-graphic.ts 等）用它。
-// 找哪个浏览器、每次启动都带的参数和别的无头测试一样，在 browser-exe.ts 里。
-import { spawn, type ChildProcess } from "node:child_process";
+// 找浏览器、启动和停掉浏览器、删临时配置目录都和别的无头测试一样交给 headless-browser.ts，这里只管调试协议。
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { findBrowserExecutable, HEADLESS_BROWSER_ARGS } from "./browser-exe.ts";
+import { launchHeadlessBrowser } from "./headless-browser.ts";
 
 export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -87,37 +85,17 @@ export interface HeadlessPage {
 
 /**
  * 起一个无头浏览器并打开 url。不加载任何扩展（本机的浏览器装了扩展时，新的用户目录也会被塞进扩展的界面）。
- * 用完一定要调用 close()：浏览器不关会一直留在后台，临时用户目录也不会自己消失。
+ * 用完要调用 close()，关掉浏览器、删掉临时配置目录；本进程中途退出时 headless-browser.ts 也会兜底清理。
  */
 export async function openHeadless(url: string, options: { width?: number; height?: number } = {}): Promise<HeadlessPage> {
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "vf-headless-"));
   const cdpPort = await freePort();
-  let browser: ChildProcess | null = spawn(
-    findBrowserExecutable(),
-    [
-      ...HEADLESS_BROWSER_ARGS,
-      "--disable-extensions",
-      "--hide-scrollbars",
-      `--window-size=${options.width ?? 1600},${options.height ?? 1000}`,
-      `--remote-debugging-port=${cdpPort}`,
-      `--user-data-dir=${path.join(workDir, "profile")}`,
-      url,
-    ],
-    { stdio: "ignore" },
-  );
-  const close = async () => {
-    if (browser && browser.exitCode === null) {
-      const exited = new Promise((resolve) => browser!.once("exit", resolve));
-      browser.kill();
-      await exited;
-    }
-    browser = null;
-    try {
-      fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    } catch {
-      // 浏览器的文件偶尔释放得慢，临时目录留着不影响结果
-    }
-  };
+  const browser = launchHeadlessBrowser(url, [
+    "--disable-extensions",
+    "--hide-scrollbars",
+    `--window-size=${options.width ?? 1600},${options.height ?? 1000}`,
+    `--remote-debugging-port=${cdpPort}`,
+  ]);
+  const close = () => browser.close();
   try {
     let pageUrl = "";
     const deadline = Date.now() + 30000;
