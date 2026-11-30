@@ -399,7 +399,7 @@ async function testDockModelAndReferences(): Promise<void> {
   assert.equal(stepBase.areas.right.size! % 50, 10, "打开设计文件就落在档位上");
   assert.equal(stepResized(134), 110, "取最近的档位");
   assert.equal(stepResized(135), 160);
-  assert.equal(stepResized(84), 80, "最窄仍是停靠区下限");
+  assert.equal(stepResized(84), 60, "写了档位的面板最窄到第一档");
   assert.equal(stepResized(85), 110);
   assert.equal(stepResized(2000), 860, "不超过上限内最大的档位");
   const stepMoved = dockMoveToArea(stepBase, stepScene, stepWin, "inspectorDock", "left");
