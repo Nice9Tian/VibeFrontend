@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ServerResponse } from "node:http";
 import { defineConfig, type Plugin } from "vite";
 import os from "node:os";
 import process from "node:process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeRefusal } from "./scripts/dev-request-guard.ts";
 
 const host = process.env.TAURI_DEV_HOST;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -56,21 +57,6 @@ function mimeTypeForPath(filePath: string): string {
       return "video/webm";
     default:
       return "text/plain; charset=utf-8";
-  }
-}
-
-/**
- * 请求是不是别的网站的页面发来的。浏览器会带上 Sec-Fetch-Site 和 Origin；命令行和测试脚本直接发的请求两样都没有，算本机的。
- */
-function isCrossSite(req: IncomingMessage): boolean {
-  const site = req.headers["sec-fetch-site"];
-  if (site && site !== "same-origin" && site !== "none") return true;
-  const origin = req.headers.origin;
-  if (!origin) return false;
-  try {
-    return new URL(origin).host !== req.headers.host;
-  } catch {
-    return true;
   }
 }
 
@@ -348,9 +334,11 @@ function devProjectFs(): Plugin {
 
       server.middlewares.use("/__fs", (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
-        if (req.method === "POST" && isCrossSite(req)) {
+        const refusal = req.method === "POST" ? writeRefusal(req) : null;
+        if (refusal) {
           res.statusCode = 403;
-          return res.end("不接受别的网站发来的写请求");
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          return res.end(refusal);
         }
         const send = (status: number, body: string | Buffer, type = "text/plain; charset=utf-8") => {
           res.statusCode = status;
@@ -453,7 +441,9 @@ function devProjectFs(): Plugin {
           return reply(200, error ? { projects: sorted.map(describeProject), error } : { projects: sorted.map(describeProject) });
         }
         if (req.method !== "POST") return reply(405, { ok: false, message: "要用 POST" });
-        if (isCrossSite(req) || !String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
+        const refusal = writeRefusal(req);
+        if (refusal) return reply(403, { ok: false, message: refusal });
+        if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
           return reply(403, { ok: false, message: "不接受别的网站发来的写请求" });
         }
         const chunks: Buffer[] = [];
@@ -574,8 +564,10 @@ function devProjectFs(): Plugin {
           res.end(JSON.stringify(body));
         };
         if (req.method !== "POST") return reply(405, { ok: false, message: "要用 POST" });
-        // 只接受编辑器自己发来的请求：别的网站的页面也能往本机端口发请求，而导出会往本机任意位置写文件
-        if (isCrossSite(req) || !String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+        // 只接受编辑器自己和本机程序发来的请求：别的网站的页面、局域网里别的机器也能往这个端口发请求，而导出会往本机任意位置写文件
+        const refusal = writeRefusal(req);
+        if (refusal) return reply(403, { ok: false, message: refusal });
+        if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
           return reply(403, { ok: false, message: "不接受别的网站发来的导出请求" });
         }
         if (exporting) return reply(409, { ok: false, message: "上一次导出还没做完" });

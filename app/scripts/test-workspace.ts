@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { projectPageUrl, type WorkspaceProject } from "../src/fs.ts";
+import { isLoopbackAddress, writeRefusal } from "./dev-request-guard.ts";
 import { freePort } from "./headless.ts";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -213,6 +214,25 @@ async function main(): Promise<void> {
         body: JSON.stringify({ path: dirB }),
       });
       assert.equal(nonJson.status, 403);
+    });
+
+    await test("对外监听时：别的机器不带 Origin 直接发的写请求拒绝；本机的程序、同源的编辑器页面（本机或别的机器上打开的）照常", () => {
+      const request = (remoteAddress: string, headers: Record<string, string> = {}) =>
+        ({ headers: { host: "192.168.1.20:1420", ...headers }, socket: { remoteAddress } }) as unknown as http.IncomingMessage;
+      for (const address of ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"]) assert.equal(isLoopbackAddress(address), true, address);
+      for (const address of ["192.168.1.30", "::ffff:192.168.1.30", "10.0.0.2", "fe80::1", "128.0.0.1", "", undefined]) assert.equal(isLoopbackAddress(address), false, String(address));
+      // 局域网里别的机器用 curl 之类直接发：没有 Origin，也没有 Sec-Fetch-Site
+      assert.ok(writeRefusal(request("192.168.1.30")));
+      assert.ok(writeRefusal(request("::ffff:192.168.1.30")));
+      // 本机的命令行和测试脚本照常
+      assert.equal(writeRefusal(request("127.0.0.1")), null);
+      assert.equal(writeRefusal(request("::1")), null);
+      // 别的机器上打开的编辑器页面：浏览器带同源的 Origin
+      const samePage = { origin: "http://192.168.1.20:1420", "sec-fetch-site": "same-origin" };
+      assert.equal(writeRefusal(request("192.168.1.30", samePage)), null);
+      // 别的网站的页面，不管从哪台机器来都拒绝
+      assert.ok(writeRefusal(request("127.0.0.1", { origin: "http://evil.example", "sec-fetch-site": "cross-site" })));
+      assert.ok(writeRefusal(request("192.168.1.30", { origin: "http://evil.example" })));
     });
 
     await test("watch：对 root=B 开 /__fs/watch 流，往 B 写文件在 2 秒内收到带该文件名的事件", async () => {

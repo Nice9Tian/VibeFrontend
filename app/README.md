@@ -17,6 +17,7 @@ npm run tauri dev
 第一次运行要编译 Rust 依赖，需要几分钟。启动后打开的是仓库里的 `project/` 文件夹。要打开别的设计项目，启动前把环境变量 `VF_PROJECT` 设为那个文件夹的路径。
 
 只想在浏览器里看界面时，可以运行 `npm run dev`，再打开 <http://localhost:1420>。这时文件读写走 `vite.config.ts` 里的开发接口，功能与桌面窗口相同。两种方式都使用 1420 端口，不能同时运行。
+开发服务器默认只听本机。加 `--host`（或设 `TAURI_DEV_HOST`）对外以后，别的机器上打开的编辑器照常能存、能导出；但写盘的接口只接受编辑器页面（带同源的 `Origin`）和本机程序发来的请求，别的机器上不带 `Origin` 直接发的写请求会被拒绝。别的机器上的程序自己填一个 `Origin` 并不难，不想让局域网写本机就别对外开。
 
 ## 两种设计：界面设计和平面设计
 
@@ -217,8 +218,9 @@ node scripts/compare-layout.ts <设计项目文件夹> <Qt可执行文件路径>
 | `standard/graphic.ts` | 平面设计自带的标准控件：文本框、图片 |
 | `scripts/export-web.ts`、`scripts/export-print.ts` | 导出成网页、PDF 和图片的命令行入口 |
 | `scripts/headless.ts` | 无头浏览器和本地静态服务的共用部分 |
-| `scripts/test-graphic.ts` | 平面设计的测试：纯函数、检查、真实编辑器里的拖动翻页改字预览、导出；界面设计项目里叫 Page、Part、Group 的项目控件照旧是普通控件（`npm run test:graphic`） |
-| `scripts/test-workspace.ts` | 多项目开发接口的测试：项目清单、`?root=` 隔离、越界和跨站防护（`npm run test:workspace`） |
+| `scripts/dev-request-guard.ts` | 开发服务器写接口的来源检查（`vite.config.ts` 用）：拒绝别的网站的页面和别的机器不带 `Origin` 直接发的写请求 |
+| `scripts/test-graphic.ts` | 平面设计的测试：纯函数、检查、真实编辑器里的拖动翻页改字预览、导出（含项目脚本卡死时按时报错）；界面设计项目里叫 Page、Part、Group 的项目控件照旧是普通控件（`npm run test:graphic`） |
+| `scripts/test-workspace.ts` | 多项目开发接口的测试：项目清单（含清单写坏时不覆盖）、`?root=` 隔离、越界和跨站防护、别的机器直接发的写请求（`npm run test:workspace`） |
 | `scripts/test-parts.ts` | 子项目、项目面板和工作区的测试：拆成子项目、总项目跟着变、导出带子项目、面板关掉再打开、素材搜索（`npm run test:parts`） |
 | `scripts/test-env.ts` | 起开发服务器的测试第一行 import 它：项目清单写到临时文件，不碰用户自己的 |
 | `scripts/test-preview-logic.ts` | 页面排布、翻书配页、设备几何的纯函数测试（`npm run test:preview-logic`） |
