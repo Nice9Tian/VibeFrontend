@@ -788,6 +788,37 @@ async function exportTests(): Promise<void> {
         await server.close();
       }
     });
+
+    await test("调试连接断了时，在等的命令和以后的命令都失败，不会一直等；单条命令可以设上限", async () => {
+      const page = await openHeadless("data:text/html,<p>hi</p>");
+      try {
+        const never = page.cdp.evaluate("new Promise(() => {})");
+        const hung = page.cdp.evaluate("while (true) {}", 500);
+        await assert.rejects(within(hung, 5000), /0\.5 秒内没有回复/);
+        await page.cdp.send("Browser.close").catch(() => undefined);
+        await assert.rejects(within(never, 5000), /调试连接/);
+        await assert.rejects(within(page.cdp.send("Runtime.evaluate", { expression: "1" }), 2000), /调试连接/);
+        assert.equal(page.cdp.closed, true);
+      } finally {
+        await page.close();
+      }
+    });
+
+    await test("导出 PDF：项目脚本卡死时按时报错、关掉浏览器，不会一直等", async () => {
+      const stuck = copyExample();
+      try {
+        // 播放页加载项目控件时就卡在死循环里，Runtime.evaluate 再也不回
+        fs.appendFileSync(path.join(stuck, "lib/wave.js"), "\nfor (;;) {}\n");
+        const leftover = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(`vf-headless-${process.pid}-`));
+        assert.deepEqual(leftover(), [], "开始前不该有没关的无头浏览器");
+        await assert.rejects(within(exportPrint(stuck, path.join(out, "print-stuck"), { scale: 1, timeoutMs: 3000 }), 30000), /3 秒内没有准备好/);
+        assert.deepEqual(leftover(), [], "浏览器关了、临时配置目录删了");
+        await assert.rejects(within(exportPrint(stuck, path.join(out, "print-stuck"), { scale: 1, timeoutMs: 60000, totalTimeoutMs: 4000 }), 30000), /导出 4 秒还没做完/);
+        assert.deepEqual(leftover(), [], "整个导出超时时浏览器也关了");
+      } finally {
+        cleanup(stuck);
+      }
+    });
   } finally {
     cleanup(dir);
     fs.rmSync(out, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -887,6 +918,15 @@ async function uiNamesEditorTests(): Promise<void> {
     await server.close();
     cleanup(dir);
   }
+}
+
+/** 给测试兜底：promise 在 ms 毫秒内没有结果就当它卡住了。 */
+function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hung = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${ms / 1000} 秒内没有结果，卡住了`)), ms);
+  });
+  return Promise.race([promise, hung]).finally(() => clearTimeout(timer));
 }
 
 async function main(): Promise<void> {

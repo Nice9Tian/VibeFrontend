@@ -43,6 +43,8 @@ export interface PrintExportOptions {
   split?: boolean;
   /** 等播放页准备好最多等多少毫秒，默认两分钟 */
   timeoutMs?: number;
+  /** 整个导出最多做多少毫秒，默认十分钟；到时还没做完就关掉浏览器、报错（页面脚本卡死、浏览器不回话时不至于一直等） */
+  totalTimeoutMs?: number;
 }
 
 export interface PrintExportReport {
@@ -63,9 +65,12 @@ async function waitForPlayer(cdp: Cdp, timeoutMs: number): Promise<PlayerReport>
   let last: PlayerReport | null = null;
   while (Date.now() < deadline) {
     try {
-      last = await cdp.evaluate<PlayerReport | null>(READ_STATE);
-    } catch {
-      // 页面还在加载
+      // 给这一问也设上限：页面脚本卡在死循环里时它永远不回，下面的时间检查就再也轮不到
+      last = await cdp.evaluate<PlayerReport | null>(READ_STATE, Math.max(1, deadline - Date.now()));
+    } catch (e) {
+      // 浏览器没了（崩了、被关掉、整个导出超时）就不用再等
+      if (cdp.closed) throw e;
+      // 否则是页面还在加载，或者这一问超时了
     }
     if (last?.ready) return last;
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -110,16 +115,25 @@ export async function exportPrint(projectDir: string, outDir?: string, options: 
   const wantPng = options.png ?? true;
   const wantSplit = options.split ?? true;
   const timeoutMs = options.timeoutMs ?? 120000;
+  const totalTimeoutMs = options.totalTimeoutMs ?? 600000;
   fs.mkdirSync(out, { recursive: true });
 
   const webDir = fs.mkdtempSync(path.join(os.tmpdir(), "vf-print-web-"));
   const files: string[] = [];
   let server: Awaited<ReturnType<typeof serveFolder>> | null = null;
   let page: Awaited<ReturnType<typeof openHeadless>> | null = null;
+  // 整个导出的上限：到时关掉浏览器，正在等的调试命令随之失败，下面的 finally 照常收拾（开发服务器的导出接口也就不会一直占着）
+  let timedOut = false;
+  const tooLong = () => new Error(`导出 ${Math.round(totalTimeoutMs / 1000)} 秒还没做完，已经停下`);
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    void page?.close();
+  }, totalTimeoutMs);
   try {
     await exportWeb(project, webDir);
     server = await serveFolder(webDir);
     page = await openHeadless(`${server.url}index.html?print=1`);
+    if (timedOut) throw tooLong();
     const { cdp } = page;
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: scale, mobile: false });
     const state = await waitForPlayer(cdp, timeoutMs);
@@ -163,7 +177,10 @@ export async function exportPrint(projectDir: string, outDir?: string, options: 
     fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({ boards: state.boards, errors, files }, null, 2) + "\n");
     files.push("report.json");
     return { outDir: out, files, boards: state.boards, errors };
+  } catch (e) {
+    throw timedOut ? tooLong() : e;
   } finally {
+    clearTimeout(watchdog);
     await page?.close();
     await server?.close();
     try {

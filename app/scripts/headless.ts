@@ -24,8 +24,15 @@ export class Cdp {
   private listeners = new Map<string, Array<(params: unknown) => void>>();
   private socket: WebSocket;
 
+  /** 连接断了的原因；断了以后发命令直接失败 */
+  private broken: Error | null = null;
+
   private constructor(socket: WebSocket) {
     this.socket = socket;
+    // 浏览器崩了、被关掉或连接出错时，还在等回复的命令一律失败，不然调用方会一直等下去
+    // （连接已经关掉时 WebSocket.send 不报错，发出去的命令就这么没了）
+    socket.addEventListener("close", () => this.fail(new Error("和无头浏览器的调试连接断了")));
+    socket.addEventListener("error", () => this.fail(new Error("和无头浏览器的调试连接出错了")));
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(String(event.data)) as { id?: number; method?: string; params?: unknown; result?: unknown; error?: { message: string } };
       if (message.id === undefined) {
@@ -54,25 +61,71 @@ export class Cdp {
     this.listeners.set(method, list);
   }
 
-  send<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  /** 连接是不是已经断了（浏览器崩了、被关掉，或者调用过 close()） */
+  get closed(): boolean {
+    return this.broken !== null || this.socket.readyState === WebSocket.CLOSING || this.socket.readyState === WebSocket.CLOSED;
+  }
+
+  /** 让还在等回复的命令都失败，以后的命令也直接失败。 */
+  private fail(error: Error): void {
+    this.broken ??= error;
+    const waiting = [...this.pending.values()];
+    this.pending.clear();
+    for (const entry of waiting) entry.reject(this.broken);
+  }
+
+  /**
+   * 发一条调试命令。timeoutMs 给了时，过了这么久还没回复就失败（页面脚本卡在死循环里时 Runtime.evaluate 永远不回）。
+   * 连接已经断了时直接失败。
+   */
+  send<T>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> {
+    if (this.broken) return Promise.reject(this.broken);
+    if (this.socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("和无头浏览器的调试连接已经关了"));
     const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
-      this.socket.send(JSON.stringify({ id, method, params }));
+    return new Promise<T>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        if (timer !== undefined) clearTimeout(timer);
+      };
+      this.pending.set(id, {
+        resolve: (value) => {
+          done();
+          resolve(value as T);
+        },
+        reject: (error) => {
+          done();
+          reject(error);
+        },
+      });
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          if (!this.pending.delete(id)) return;
+          reject(new Error(`无头浏览器 ${Math.round(timeoutMs / 100) / 10} 秒内没有回复 ${method}`));
+        }, Math.max(0, timeoutMs));
+      }
+      try {
+        this.socket.send(JSON.stringify({ id, method, params }));
+      } catch (e) {
+        this.pending.delete(id);
+        done();
+        reject(e as Error);
+      }
     });
   }
 
-  async evaluate<T>(expression: string): Promise<T> {
-    const result = await this.send<{ result: { value: T }; exceptionDetails?: { text: string; exception?: { description?: string } } }>("Runtime.evaluate", {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
+  async evaluate<T>(expression: string, timeoutMs?: number): Promise<T> {
+    const result = await this.send<{ result: { value: T }; exceptionDetails?: { text: string; exception?: { description?: string } } }>(
+      "Runtime.evaluate",
+      { expression, awaitPromise: true, returnByValue: true },
+      timeoutMs,
+    );
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
     return result.result.value;
   }
 
+  /** 断开连接；还在等回复的命令都失败。 */
   close(): void {
+    this.fail(new Error("和无头浏览器的调试连接已经关了"));
     this.socket.close();
   }
 }
