@@ -1,6 +1,8 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
+mod watch_paths;
+
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
@@ -470,15 +472,9 @@ fn start_watcher(app: &tauri::AppHandle) -> notify::Result<RecommendedWatcher> {
             if event.kind.is_access() {
                 return;
             }
-            // 把变了的文件一起告诉网页（相对于项目文件夹，用 / 分隔）：脚本变了要换一个干净的运行环境
-            let paths: Vec<String> = event
-                .paths
-                .iter()
-                .filter_map(|p| {
-                    let p = p.canonicalize().unwrap_or_else(|_| p.clone());
-                    p.strip_prefix(&root).ok().map(|rel| rel.to_string_lossy().replace('\\', "/"))
-                })
-                .collect();
+            // 把变了的文件一起告诉网页（相对于项目文件夹，用 / 分隔）：脚本变了要换一个干净的运行环境。
+            // 删掉的文件也要报（它 canonicalize 不了，见 watch_paths.rs），否则删了被引用的脚本，设计窗口还用着旧的
+            let paths: Vec<String> = event.paths.iter().filter_map(|p| watch_paths::relative_to_root(&root, p)).collect();
             let _ = handle.emit("project-changed", paths);
         }
     })?;
