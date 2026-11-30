@@ -106,29 +106,48 @@ function resolveWorkspaceFile(): string {
   return path.join(os.homedir(), ".config", "vibefrontend", "workspace.json");
 }
 
-function readWorkspaceProjects(workspaceFile: string): StoredProject[] {
-  try {
-    if (!fs.existsSync(workspaceFile)) return [];
-    const parsed = JSON.parse(fs.readFileSync(workspaceFile, "utf8")) as { projects?: unknown };
-    if (!Array.isArray(parsed?.projects)) return [];
-    const seen = new Set<string>();
-    const list: StoredProject[] = [];
-    for (const item of parsed.projects) {
-      if (!item || typeof item !== "object") continue;
-      const raw = item as { id?: unknown; path?: unknown; lastOpened?: unknown };
-      if (typeof raw.id !== "string" || !raw.id || typeof raw.path !== "string" || !raw.path) continue;
-      if (seen.has(raw.id)) continue;
-      seen.add(raw.id);
-      list.push({
-        id: raw.id,
-        path: raw.path,
-        lastOpened: typeof raw.lastOpened === "string" ? raw.lastOpened : "",
-      });
-    }
-    return list;
-  } catch {
-    return [];
+/** 项目清单文件在、但读不出来或不是清单的格式。 */
+class BrokenWorkspaceError extends Error {
+  constructor(workspaceFile: string, problem: string) {
+    super(`项目清单 ${workspaceFile} ${problem}。为了不丢掉里面登记的项目，没有改它；修好或删掉这个文件后再试`);
   }
+}
+
+/**
+ * 读项目清单。文件不存在（或是空文件）时是空清单；文件在、但读不出来或不是清单的格式时抛 BrokenWorkspaceError：
+ * 这时拿空清单去写回，就会把里面登记的项目全丢掉（用户手改留下一个多余的逗号就会这样）。
+ */
+function readWorkspaceProjects(workspaceFile: string): StoredProject[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(workspaceFile, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new BrokenWorkspaceError(workspaceFile, `读不出来（${(e as Error).message}）`);
+  }
+  if (!text.trim()) return [];
+  let parsed: { projects?: unknown };
+  try {
+    parsed = JSON.parse(text) as { projects?: unknown };
+  } catch (e) {
+    throw new BrokenWorkspaceError(workspaceFile, `不是有效的 JSON（${(e as Error).message}）`);
+  }
+  if (!Array.isArray(parsed?.projects)) throw new BrokenWorkspaceError(workspaceFile, "里没有 projects 列表");
+  const seen = new Set<string>();
+  const list: StoredProject[] = [];
+  for (const item of parsed.projects) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as { id?: unknown; path?: unknown; lastOpened?: unknown };
+    if (typeof raw.id !== "string" || !raw.id || typeof raw.path !== "string" || !raw.path) continue;
+    if (seen.has(raw.id)) continue;
+    seen.add(raw.id);
+    list.push({
+      id: raw.id,
+      path: raw.path,
+      lastOpened: typeof raw.lastOpened === "string" ? raw.lastOpened : "",
+    });
+  }
+  return list;
 }
 
 function writeWorkspaceProjects(workspaceFile: string, projects: StoredProject[]): void {
@@ -260,6 +279,7 @@ function devProjectFs(): Plugin {
       const workspaceFile = resolveWorkspaceFile();
       let defaultFallbackOpened = new Date().toISOString();
 
+      /** 清单加上默认项目（不在里面时排第一个）。清单坏了时抛错，要改清单的地方就此停下，不拿空清单覆盖它。 */
       const loadProjects = (): StoredProject[] => {
         const list = readWorkspaceProjects(workspaceFile);
         const existingDefault = list.find((p) => p.id === defaultId);
@@ -271,18 +291,31 @@ function devProjectFs(): Plugin {
         return list;
       };
 
-      const startupList = readWorkspaceProjects(workspaceFile);
-      if (!startupList.some((p) => p.id === defaultId)) {
-        startupList.unshift({ id: defaultId, path: defaultDir, lastOpened: defaultFallbackOpened });
+      /** 只读的地方用：清单坏了时只有默认项目，error 说明哪里坏了。 */
+      const loadProjectsForReading = (): { projects: StoredProject[]; error?: string } => {
         try {
-          writeWorkspaceProjects(workspaceFile, startupList);
-        } catch {
-          // 沙盒或只读用户目录写不进去时保留内存里的默认项目，不让开发服务器崩
+          return { projects: loadProjects() };
+        } catch (e) {
+          return { projects: [{ id: defaultId, path: defaultDir, lastOpened: defaultFallbackOpened }], error: (e as Error).message };
         }
+      };
+
+      try {
+        const startupList = readWorkspaceProjects(workspaceFile);
+        if (!startupList.some((p) => p.id === defaultId)) {
+          startupList.unshift({ id: defaultId, path: defaultDir, lastOpened: defaultFallbackOpened });
+          try {
+            writeWorkspaceProjects(workspaceFile, startupList);
+          } catch {
+            // 沙盒或只读用户目录写不进去时保留内存里的默认项目，不让开发服务器崩
+          }
+        }
+      } catch (e) {
+        server.config.logger.warn((e as Error).message);
       }
 
       const findProjectDir = (id: string): string | null => {
-        const found = loadProjects().find((p) => p.id === id);
+        const found = loadProjectsForReading().projects.find((p) => p.id === id);
         return found ? path.resolve(found.path) : null;
       };
 
@@ -409,14 +442,15 @@ function devProjectFs(): Plugin {
         };
         if (url.pathname === "/projects") {
           if (req.method !== "GET") return reply(405, { ok: false, message: "要用 GET" });
-          const sorted = [...loadProjects()].sort((a, b) => {
+          const { projects, error } = loadProjectsForReading();
+          const sorted = [...projects].sort((a, b) => {
             if (a.id === defaultId && b.id !== defaultId) return -1;
             if (b.id === defaultId && a.id !== defaultId) return 1;
             const ta = a.lastOpened ? Date.parse(a.lastOpened) : 0;
             const tb = b.lastOpened ? Date.parse(b.lastOpened) : 0;
             return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
           });
-          return reply(200, { projects: sorted.map(describeProject) });
+          return reply(200, error ? { projects: sorted.map(describeProject), error } : { projects: sorted.map(describeProject) });
         }
         if (req.method !== "POST") return reply(405, { ok: false, message: "要用 POST" });
         if (isCrossSite(req) || !String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
@@ -497,6 +531,8 @@ function devProjectFs(): Plugin {
                 return reply(400, { ok: false, message: "请填写项目名称" });
               }
               const dir = path.resolve(rawPath);
+              // 先读清单：清单坏了时不建文件夹，免得建出一个登记不进去的项目
+              const projects = loadProjects();
               if (fs.existsSync(dir)) {
                 if (!fs.statSync(dir).isDirectory()) {
                   return reply(400, { ok: false, message: `${dir} 已存在且不是文件夹` });
@@ -508,7 +544,6 @@ function devProjectFs(): Plugin {
               createMinimalProject(dir, kind, name);
               const id = projectIdOf(dir);
               const now = new Date().toISOString();
-              const projects = loadProjects();
               let entry = projects.find((p) => p.id === id);
               if (entry) {
                 entry.path = dir;
@@ -524,7 +559,7 @@ function devProjectFs(): Plugin {
 
             reply(404, { ok: false, message: "未知接口" });
           } catch (e) {
-            reply(500, { ok: false, message: (e as Error).message });
+            reply(e instanceof BrokenWorkspaceError ? 409 : 500, { ok: false, message: (e as Error).message });
           }
         });
       });

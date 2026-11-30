@@ -356,19 +356,67 @@ async function main(): Promise<void> {
       assert.equal(afterRemove.status, 404);
     });
 
-    await test("清单文件损坏时当成空清单处理，服务器不崩；projectPageUrl 正确拼接参数", async () => {
+    await test("清单文件损坏时只列默认项目、服务器不崩；projectPageUrl 正确拼接参数", async () => {
       fs.writeFileSync(workspaceFile, "{ broken json", "utf8");
       const res = await fetch(`${base}/__workspace/projects`);
       assert.equal(res.status, 200);
-      const { projects } = (await res.json()) as { projects: WorkspaceProject[] };
+      const { projects, error } = (await res.json()) as { projects: WorkspaceProject[]; error?: string };
       assert.equal(projects.length, 1);
       assert.equal(projects[0].id, idA);
       assert.equal(projects[0].isDefault, true);
+      assert.ok(error?.includes("不是有效的 JSON"), `列表里说明清单坏了：${error}`);
 
       assert.equal(projectPageUrl(null), "/");
       assert.equal(projectPageUrl(idB), `/?root=${idB}`);
       assert.equal(projectPageUrl(idB, "sub"), `/?root=${idB}&part=sub`);
       assert.equal(projectPageUrl(null, "sub"), "/?part=sub");
+    });
+
+    await test("清单文件写坏了（手改多了个逗号）：改清单的接口都回 409、不覆盖它，重启开发服务器也不覆盖", async () => {
+      const broken = `{\n  "version": 1,\n  "projects": [\n    { "id": "${idA}", "path": ${JSON.stringify(dirA)}, "lastOpened": "" },\n    { "id": "${idB}", "path": ${JSON.stringify(dirB)}, "lastOpened": "" },\n  ]\n}\n`;
+      fs.writeFileSync(workspaceFile, broken, "utf8");
+      const post = (endpoint: string, body: unknown) =>
+        fetch(`${base}/__workspace/${endpoint}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const newDir = path.join(tempRoot, "created-while-broken");
+      for (const [endpoint, body] of [
+        ["touch", { id: idA }],
+        ["add", { path: dirB }],
+        ["remove", { id: idB }],
+        ["create", { path: newDir, kind: "ui", name: "清单坏了时新建" }],
+      ] as const) {
+        const res = await post(endpoint, body);
+        assert.equal(res.status, 409, `${endpoint} 应当拒绝`);
+        const { message } = (await res.json()) as { message: string };
+        assert.ok(message.includes("没有改它"), `${endpoint} 说明原因：${message}`);
+        assert.equal(fs.readFileSync(workspaceFile, "utf8"), broken, `${endpoint} 之后清单原样不动`);
+      }
+      assert.equal(fs.existsSync(newDir), false, "清单坏了时不建项目文件夹");
+      // 已登记的项目照样能用（读不出清单时只认默认项目）
+      assert.equal(await (await fetch(`${base}/__fs/root`)).text(), dirA);
+
+      const { createServer } = await import("vite");
+      const port2 = await freePort();
+      const restarted = await createServer({
+        root: appRoot,
+        configFile: path.join(appRoot, "vite.config.ts"),
+        configLoader: "native",
+        cacheDir: path.join(tempRoot, "vite-cache-2"),
+        server: { port: port2, strictPort: true, host: "127.0.0.1" },
+        logLevel: "silent",
+      });
+      try {
+        await restarted.listen();
+        assert.equal(fs.readFileSync(workspaceFile, "utf8"), broken, "启动时不拿只剩默认项目的清单覆盖它");
+      } finally {
+        await restarted.close();
+      }
+
+      // 修好以后照常：登记的两个项目都在
+      fs.writeFileSync(workspaceFile, broken.replace("},\n  ]", "}\n  ]"), "utf8");
+      const fixed = (await (await fetch(`${base}/__workspace/projects`)).json()) as { projects: WorkspaceProject[]; error?: string };
+      assert.equal(fixed.error, undefined);
+      assert.deepEqual(fixed.projects.map((p) => p.id), [idA, idB]);
+      assert.equal((await post("touch", { id: idB })).status, 200);
     });
   } finally {
     await server.close();
