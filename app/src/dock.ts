@@ -595,33 +595,156 @@ export function dockSplit(
   return normalizeDockLayout(scene, { ...winNode, type: "Window", width: winNode?.width ?? 1280, height: winNode?.height ?? 800, dockLayout: next });
 }
 
-/** 拖动停靠区与中央区之间的分隔条，调整停靠区厚度（宽度或高度）。 */
+/**
+ * 窗口这时实际按多大排版、哪些面板开着。分隔条是按画出来的大小拖的：
+ * 窗口拖窄后工具栏折行变高、停靠区放不下被削窄，画出来的和排列描述里存的不一样，要按这一份排一遍才知道画出来多大。
+ */
+export interface DockFrame {
+  /** 窗口的宽度 */
+  width: number;
+  /** 菜单栏以下、状态栏以上那一段（停靠区和中央区）的顶边和高度 */
+  midY: number;
+  midH: number;
+  isVisible: (id: string) => boolean;
+}
+
+/** 按窗口大小（不给就是设计的尺寸）和面板开关算出 DockFrame；菜单栏、状态栏的算法和 model.ts 排主窗口时一样 */
+export function dockWindowFrame(
+  scene: Scene,
+  winNode: SceneNode | undefined,
+  size?: { width: number; height: number },
+  isVisible: (id: string) => boolean = () => true,
+): DockFrame {
+  const width = size && size.width > 0 ? size.width : winNode?.width && winNode.width > 0 ? winNode.width : 1280;
+  const height = size && size.height > 0 ? size.height : winNode?.height && winNode.height > 0 ? winNode.height : 800;
+  const menuH = winNode?.menuBar ? (winNode.menuBar.height ?? 28) : 0;
+  const statusId = winNode?.statusBar;
+  const statusNode = statusId ? scene.nodes[statusId] : undefined;
+  const statusH = statusId && statusNode && isVisible(statusId) ? prefHeight(statusNode) : 0;
+  return { width, midY: menuH, midH: Math.max(0, height - menuH - statusH), isVisible };
+}
+
+/** 画出来的样子：每个停靠区的厚度，每组沿分栏方向画多大（组里没有开着的面板时是 undefined） */
+interface DrawnDocks {
+  thickness: Record<DockArea, number>;
+  groups: Record<DockArea, Array<number | undefined>>;
+}
+
+function normalizeFor(scene: Scene, winNode: SceneNode | undefined, layout: DockLayoutSpec): DockLayoutSpec {
+  return normalizeDockLayout(scene, { ...winNode, type: "Window", width: winNode?.width ?? 1280, height: winNode?.height ?? 800, dockLayout: layout });
+}
+
+/** 按 frame 排一遍归一化过的 layout，量出画出来的样子 */
+function measureDocks(scene: Scene, winNode: SceneNode | undefined, layout: DockLayoutSpec, frame: DockFrame): DrawnDocks {
+  const win: SceneNode = { ...winNode, type: "Window", width: winNode?.width ?? 1280, height: winNode?.height ?? 800 };
+  const res = computeDockWindowLayout(scene, "", win, frame.width, frame.midY, frame.midH, true, frame.isVisible, layout);
+  const thickness: Record<DockArea, number> = { top: 0, bottom: 0, left: 0, right: 0 };
+  for (const sp of res.splitters) if (sp.kind === "area") thickness[sp.area] = sp.currentSize;
+  const groups = {} as Record<DockArea, Array<number | undefined>>;
+  for (const area of DOCK_AREAS) {
+    const areaSpec = layout.areas[area];
+    const horizontal = (areaSpec.splitOrientation ?? defaultSplitOrientation(area)) === "horizontal";
+    groups[area] = areaSpec.groups.map((group) => {
+      const box = group.tabs.map((tid) => res.dockBoxes.get(tid)).find((b) => b?.visible);
+      return box ? (horizontal ? box.width : box.height) : undefined;
+    });
+  }
+  return { thickness, groups };
+}
+
+/** 误差按项依次比：第一项小的算小，一样再比下一项 */
+function lessError(a: number[], b: number[]): boolean {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
+  return false;
+}
+
+/**
+ * 拖分隔条时挑存法：几种候选里挑这时画出来和想要的差得最少的（误差按项依次比，一样时取靠前的）。
+ * 哪一种都不比不改更接近时不改：画出来没变的，存下来的也不变，窗口拉回原样时不会冒出看不见的改动。
+ */
+function closestDrawn(
+  base: DockLayoutSpec,
+  candidates: DockLayoutSpec[],
+  measure: (layout: DockLayoutSpec) => DrawnDocks,
+  error: (drawn: DrawnDocks) => number[],
+): DockLayoutSpec {
+  let best = base;
+  let bestError = error(measure(base));
+  for (const candidate of candidates) {
+    if (bestError.every((e) => e === 0)) break;
+    const e = error(measure(candidate));
+    if (lessError(e, bestError)) {
+      best = candidate;
+      bestError = e;
+    }
+  }
+  return best;
+}
+
+/**
+ * 拖动停靠区与中央区之间的分隔条，调整停靠区厚度（宽度或高度）。
+ * size 是想要画出来的厚度，frame 是窗口这时怎么排的（不给就按设计的尺寸、面板都开着）。
+ * 窗口放不下被削窄、工具栏折行撑高时，画出来的和存的不一样：先试存的厚度加上拖动的距离，
+ * 这样画不出来（削掉、撑高的部分会把拖动吃掉）时存成想要画出来的厚度；两样都画不出来就不改。
+ * 沿厚度方向并排的组按比例分厚度：前一种按存的比例，后一种按画出来的比例（里面的分隔条不跳）；关掉的组不动。
+ */
 export function dockResizeArea(
   layout: DockLayoutSpec,
   scene: Scene,
   winNode: SceneNode | undefined,
   area: DockArea,
   size: number,
+  frame?: DockFrame,
 ): DockLayoutSpec {
-  const next = cloneDockLayout(layout);
   const minSize = area === "left" || area === "right" ? 80 : 48;
-  const clamped = Math.max(minSize, Math.min(900, Math.round(size)));
-  const areaSpec = next.areas[area];
-  areaSpec.size = clamped;
+  const clampSize = (value: number) => Math.max(minSize, Math.min(900, Math.round(value)));
+  const base = normalizeFor(scene, winNode, cloneDockLayout(layout));
+  const drawnIn = frame ?? dockWindowFrame(scene, winNode);
+  const measure = (spec: DockLayoutSpec) => measureDocks(scene, winNode, spec, drawnIn);
+  const drawn = measure(base);
+  const baseGroups = base.areas[area]?.groups ?? [];
+  const orient = base.areas[area]?.splitOrientation ?? defaultSplitOrientation(area);
   // 沿厚度方向并排时，停靠区厚度是各组之和，要按比例缩放各组，否则归一化后又回到原来的和
-  const orient = areaSpec.splitOrientation ?? defaultSplitOrientation(area);
-  if (areaSpec.groups.length >= 2 && orient !== defaultSplitOrientation(area)) {
-    const groupEntries = areaSpec.groups.map((group) => {
-      const activeId = group.active && group.tabs.includes(group.active) ? group.active : group.tabs[0];
-      const activeDock = (activeId ? scene.nodes[activeId] : undefined) ?? ({ type: "Dock", width: 240, height: 280 } as SceneNode);
-      return { group, activeDock };
-    });
-    const scaled = distributeGroupAxisSizes(clamped, groupEntries, orient);
-    areaSpec.groups.forEach((group, gi) => {
-      group.size = scaled[gi];
-    });
-  }
-  return normalizeDockLayout(scene, { ...winNode, type: "Window", width: winNode?.width ?? 1280, height: winNode?.height ?? 800, dockLayout: next });
+  const alongThickness = baseGroups.length >= 2 && orient !== defaultSplitOrientation(area);
+  // 按比例分厚度的组：画出来的那些；一组都没画出来时（逻辑里直接改）是全部
+  const shownGroups = drawn.groups[area].some((s) => s !== undefined)
+    ? baseGroups.map((_, gi) => gi).filter((gi) => drawn.groups[area][gi] !== undefined)
+    : baseGroups.map((_, gi) => gi);
+  /** 存成厚度 thickness：并排的组按 sizes 的比例分 */
+  const resized = (thickness: number, sizes: Array<number | undefined>): DockLayoutSpec => {
+    const next = cloneDockLayout(base);
+    const clamped = clampSize(thickness);
+    const areaSpec = next.areas[area];
+    areaSpec.size = clamped;
+    if (alongThickness) {
+      const groupEntries = shownGroups.map((gi) => {
+        const group = areaSpec.groups[gi];
+        const activeId = group.active && group.tabs.includes(group.active) ? group.active : group.tabs[0];
+        const activeDock = (activeId ? scene.nodes[activeId] : undefined) ?? ({ type: "Dock", width: 240, height: 280 } as SceneNode);
+        return { group: { ...group, size: sizes[gi] }, activeDock };
+      });
+      const scaled = distributeGroupAxisSizes(clamped, groupEntries, orient);
+      shownGroups.forEach((gi, k) => {
+        areaSpec.groups[gi].size = scaled[k];
+      });
+    }
+    return normalizeFor(scene, winNode, next);
+  };
+  const storedSizes = baseGroups.map((group) => group.size);
+  const drawnT = drawn.thickness[area];
+  // 停靠区里没有画出来的面板：没有分隔条可拖，照给的厚度存
+  if (drawnT <= 0) return resized(size, storedSizes);
+  const target = clampSize(size);
+  if (target === drawnT) return base;
+  const stored = alongThickness
+    ? shownGroups.reduce((acc, gi) => acc + (storedSizes[gi] ?? 0), 0)
+    : (base.areas[area].size ?? drawnT);
+  return closestDrawn(
+    base,
+    [resized(stored + target - drawnT, storedSizes), resized(target, drawn.groups[area])],
+    measure,
+    (d) => [Math.abs(d.thickness[area] - target)],
+  );
 }
 
 function computeReferenceAreaSplitSpan(
@@ -629,11 +752,9 @@ function computeReferenceAreaSplitSpan(
   scene: Scene,
   winNode: SceneNode | undefined,
   area: DockArea,
-  windowSize?: { width: number; height: number },
 ): number {
-  // 窗口这时按别的大小排版（预览里拖过电脑里窗口的大小）：分栏的参考长度要按它算，和画出来的分隔条对得上
-  const W = windowSize && windowSize.width > 0 ? windowSize.width : winNode?.width && winNode.width > 0 ? winNode.width : 1280;
-  const H = windowSize && windowSize.height > 0 ? windowSize.height : winNode?.height && winNode.height > 0 ? winNode.height : 800;
+  const W = winNode?.width && winNode.width > 0 ? winNode.width : 1280;
+  const H = winNode?.height && winNode.height > 0 ? winNode.height : 800;
   const menuH = winNode?.menuBar ? Math.max(0, Math.round(winNode.menuBar.height ?? 28)) : 0;
   const statusNode = winNode?.statusBar ? scene.nodes[winNode.statusBar] : undefined;
   const statusH = statusNode ? Math.round(statusNode.height ?? 28) : 0;
@@ -665,7 +786,15 @@ function computeReferenceAreaSplitSpan(
   return Math.max(80, midH - topH - bottomH);
 }
 
-/** 拖动同一停靠区内并排组之间的分隔条，仅在相邻的第 groupIndex 与第 groupIndex+1 组之间重新分配尺寸，保持其余组不变。 */
+/**
+ * 拖动同一停靠区内并排组之间的分隔条：只在第 groupIndex 组和它后面第一个画出来的组之间重新分配，其余组不变
+ * （中间夹着全部关掉的组时，关掉的那组不动）。
+ * size 是想要第 groupIndex 组画出来多大，frame 是窗口这时怎么排的（不给就按设计的尺寸、面板都开着）。
+ * - 跟着停靠区的长度按比例排的（左右停靠区上下叠放、上下停靠区左右并排）：画出来的和存的成比例，按比例换算回去；
+ * - 沿厚度方向排的（左右停靠区左右并排、上下停靠区上下叠放）：存的就是像素，放不下时从最后一组削起。
+ *   先试两组各加减拖动的距离（窗口拉回原样时就是拖的意思）；这样画不出来时（被削掉的部分把拖动吃掉了），
+ *   被削的那组存成拖完看到的大小。两组都已经最窄、拖不动时不改。
+ */
 export function dockResizeSplit(
   layout: DockLayoutSpec,
   scene: Scene,
@@ -673,36 +802,75 @@ export function dockResizeSplit(
   area: DockArea,
   groupIndex: number,
   size: number,
-  windowSize?: { width: number; height: number },
+  frame?: DockFrame,
 ): DockLayoutSpec {
-  const next = cloneDockLayout(layout);
-  const areaSpec = next.areas[area];
-  const groups = areaSpec?.groups ?? [];
-  if (groupIndex < 0 || groupIndex >= groups.length) {
-    return normalizeDockLayout(scene, { ...winNode, type: "Window", width: winNode?.width ?? 1280, height: winNode?.height ?? 800, dockLayout: next });
-  }
-  const orient = areaSpec.splitOrientation ?? defaultSplitOrientation(area);
+  const base = normalizeFor(scene, winNode, cloneDockLayout(layout));
+  const groups = base.areas[area]?.groups ?? [];
+  if (groupIndex < 0 || groupIndex >= groups.length) return base;
+  const orient = base.areas[area].splitOrientation ?? defaultSplitOrientation(area);
   const minEach = orient === "horizontal" ? 60 : 48;
-  if (groups.length === 1 || groupIndex === groups.length - 1) {
-    groups[groupIndex].size = Math.max(minEach, Math.round(size));
-    return normalizeDockLayout(scene, { ...winNode, type: "Window", width: winNode?.width ?? 1280, height: winNode?.height ?? 800, dockLayout: next });
+  const drawnIn = frame ?? dockWindowFrame(scene, winNode);
+  const measure = (spec: DockLayoutSpec) => measureDocks(scene, winNode, spec, drawnIn);
+  const drawn = measure(base);
+  const sizes = drawn.groups[area];
+  const a = groupIndex;
+  const b = sizes.findIndex((s, i) => i > a && s !== undefined);
+  const withSizes = (sizeA: number, sizeB?: number): DockLayoutSpec => {
+    const next = cloneDockLayout(base);
+    next.areas[area].groups[a].size = Math.max(minEach, Math.round(sizeA));
+    if (sizeB !== undefined) next.areas[area].groups[b].size = Math.max(minEach, Math.round(sizeB));
+    return normalizeFor(scene, winNode, next);
+  };
+  // 这一组或它后面没有画出来的组：没有分隔条可拖（逻辑里直接改某一组时），照给的尺寸存
+  if (sizes[a] === undefined || b < 0) return withSizes(size);
+
+  const drawnA = sizes[a]!;
+  const drawnB = sizes[b]!;
+  if (drawnA + drawnB < 2 * minEach) return base;
+  const target = Math.max(minEach, Math.min(drawnA + drawnB - minEach, Math.round(size)));
+  const delta = target - drawnA;
+  if (delta === 0) return base;
+  const want = sizes.map((s, i) => (i === a ? target : i === b ? drawnB - delta : s));
+  // 先比这个停靠区里各组画出来的大小；一样时再比别处有没有跟着变（工具栏折行撑高、别的停靠区跟着变矮
+  // 是拖动带来的，不算拖不准，只用来在一样准的存法里挑动静小的）
+  const error = (d: DrawnDocks) => {
+    let own = 0;
+    let elsewhere = 0;
+    for (const ar of DOCK_AREAS) {
+      elsewhere += Math.abs(d.thickness[ar] - drawn.thickness[ar]);
+      const expected = ar === area ? want : drawn.groups[ar];
+      d.groups[ar].forEach((s, i) => {
+        const diff = Math.abs((s ?? 0) - (expected[i] ?? 0));
+        if (ar === area) own += diff;
+        else elsewhere += diff;
+      });
+    }
+    return [own, elsewhere];
+  };
+  const storedA = groups[a].size ?? drawnA;
+  const storedB = groups[b].size ?? drawnB;
+  let candidates: DockLayoutSpec[];
+  if (orient === defaultSplitOrientation(area)) {
+    // 存的各组之和不变（变了归一化会把所有组重新按比例分），其余组画出来也不变；取整差的一个像素用相邻的值补
+    const storedSum = sizes.reduce<number>((acc, s, i) => (s === undefined ? acc : acc + (groups[i].size ?? s)), 0);
+    const drawnSum = sizes.reduce<number>((acc, s) => acc + (s ?? 0), 0);
+    const pair = storedA + storedB;
+    const clampPair = (s: number) => Math.max(minEach, Math.min(Math.max(minEach, pair - minEach), s));
+    const scaled = Math.round((target * storedSum) / Math.max(1, drawnSum));
+    candidates = [scaled, scaled - 1, scaled + 1]
+      .map(clampPair)
+      .filter((s, i, all) => all.indexOf(s) === i)
+      .map((s) => withSizes(s, pair - s));
+  } else {
+    const targetB = drawnB - delta;
+    candidates = [
+      withSizes(storedA + delta, storedB - delta),
+      withSizes(target, storedB - delta),
+      withSizes(storedA + delta, targetB),
+      withSizes(target, targetB),
+    ];
   }
-  const refSpan = computeReferenceAreaSplitSpan(next, scene, winNode, area, windowSize);
-  const groupEntries = groups.map((group) => {
-    const activeId = group.active && group.tabs.includes(group.active) ? group.active : group.tabs[0];
-    const activeDock = (activeId ? scene.nodes[activeId] : undefined) ?? ({ type: "Dock", width: 240, height: 280 } as SceneNode);
-    return { group, activeDock };
-  });
-  const curSizes = distributeGroupAxisSizes(refSpan, groupEntries, orient);
-  const pairSum = Math.max(minEach * 2, curSizes[groupIndex] + curSizes[groupIndex + 1]);
-  const newA = Math.max(minEach, Math.min(pairSum - minEach, Math.round(size)));
-  const newB = Math.max(minEach, pairSum - newA);
-  curSizes[groupIndex] = newA;
-  curSizes[groupIndex + 1] = newB;
-  for (let i = 0; i < groups.length; i++) {
-    groups[i].size = curSizes[i];
-  }
-  return normalizeDockLayout(scene, { ...winNode, type: "Window", width: winNode?.width ?? 1280, height: winNode?.height ?? 800, dockLayout: next });
+  return closestDrawn(base, candidates, measure, error);
 }
 
 function distributeGroupAxisSizes(
@@ -1218,8 +1386,12 @@ export interface DockPreviewCallbacks {
   onFloat: (dockId: string, rect?: Partial<DockFloatRect>, commit?: boolean) => void;
   onRestore: (dockId: string) => void;
   onClose: (dockId: string) => void;
-  onResizeArea: (area: DockArea, size: number, commit?: boolean) => void;
-  onResizeSplit: (area: DockArea, groupIndex: number, size: number, commit?: boolean) => void;
+  /**
+   * 拖分隔条：size 是想要画出来的大小（按下时画出来的大小加上拖的距离）。
+   * from 是按下时的排列（有 getDockLayout 时才有）：一次拖动从它算起，拖过去又拖回原处松手时什么都不改。
+   */
+  onResizeArea: (area: DockArea, size: number, commit?: boolean, from?: DockLayoutSpec) => void;
+  onResizeSplit: (area: DockArea, groupIndex: number, size: number, commit?: boolean, from?: DockLayoutSpec) => void;
 }
 
 /**
@@ -1494,6 +1666,7 @@ export function syncDockSplittersDom(
       const ctx = createFrameDragContext(windowFrameEl, e, bar);
       const startPt = ctx.toStagePoint(e, false);
       const startSize = sp.currentSize;
+      const from = callbacks.getDockLayout?.();
       bar.classList.add("dragging");
       let latestSize: number | null = null;
 
@@ -1508,11 +1681,11 @@ export function syncDockSplittersDom(
           else if (sp.area === "top") nextSize = startSize + dy;
           else if (sp.area === "bottom") nextSize = startSize - dy;
           latestSize = nextSize;
-          callbacks.onResizeArea(sp.area, nextSize, false);
+          callbacks.onResizeArea(sp.area, nextSize, false, from);
         } else if (sp.kind === "split" && sp.groupIndex !== undefined) {
           const delta = sp.orientation === "vertical" ? dx : dy;
           latestSize = startSize + delta;
-          callbacks.onResizeSplit(sp.area, sp.groupIndex, latestSize, false);
+          callbacks.onResizeSplit(sp.area, sp.groupIndex, latestSize, false, from);
         }
       };
       const onUp = () => {
@@ -1520,9 +1693,9 @@ export function syncDockSplittersDom(
         cleanup();
         if (latestSize !== null) {
           if (sp.kind === "area") {
-            callbacks.onResizeArea(sp.area, latestSize, true);
+            callbacks.onResizeArea(sp.area, latestSize, true, from);
           } else if (sp.kind === "split" && sp.groupIndex !== undefined) {
-            callbacks.onResizeSplit(sp.area, sp.groupIndex, latestSize, true);
+            callbacks.onResizeSplit(sp.area, sp.groupIndex, latestSize, true, from);
           }
         }
       };

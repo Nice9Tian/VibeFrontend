@@ -30,12 +30,13 @@ import {
   dockRestore,
   dockSplit,
   dockTabify,
+  dockWindowFrame,
   normalizeDockLayout,
   remapDockLayoutReferences,
   removeDockLayoutReferences,
   renameDockLayoutReferences,
 } from "../src/dock.ts";
-import type { DockLayoutSpec } from "../src/dock.ts";
+import type { DockFrame, DockLayoutSpec } from "../src/dock.ts";
 import {
   applyAddNodeToScene,
   applyDockLayoutToScene,
@@ -490,6 +491,110 @@ async function testDockModelAndReferences(): Promise<void> {
     assert.ok(pointerSets.hoveredControls.has(insideBox));
     rt.dockOp("resizeArea", { area: "left", size: 250 });
     assert.ok(pointerSets.hoveredControls.has(insideBox), "停靠操作不影响已浮出 FloatBox 里的控件");
+  }
+
+  // 17) 分隔条按画出来的大小拖（窗口不是设计的尺寸、停靠区放不下被削窄、工具栏折行撑高）：
+  //     拖多少走多少；画出来没变的，存下来的也不变
+  {
+    const scene = structuredClone(project.scene);
+    const win = scene.nodes[scene.root];
+    const drawn = (spec: DockLayoutSpec, frame: DockFrame) => {
+      const res = computeDockWindowLayout(scene, scene.root, win, frame.width, frame.midY, frame.midH, true, frame.isVisible, spec);
+      return (id: string) => res.dockBoxes.get(id)!;
+    };
+    const withLeft = (left: DockLayoutSpec["areas"]["left"], others: Partial<DockLayoutSpec["areas"]> = {}) =>
+      normalizeDockLayout(scene, { ...win, dockLayout: { ...win.dockLayout!, areas: { ...win.dockLayout!.areas, left, right: { groups: [] }, ...others } } });
+    const group = (id: string, size?: number) => ({ tabs: [id], active: id, ...(size ? { size } : {}) });
+
+    // 左停靠区左右并排 220 / 220；窗口宽 300 时左停靠区只剩 180，从右边一块削起：120 / 60
+    const sideBySide = withLeft({ splitOrientation: "horizontal", groups: [group("layersDock", 220), group("inspectorDock", 220)] });
+    const narrow = dockWindowFrame(scene, win, { width: 300, height: 800 });
+    assert.deepEqual([drawn(sideBySide, narrow)("layersDock").width, drawn(sideBySide, narrow)("inspectorDock").width], [120, 60]);
+    assert.deepEqual(dockResizeSplit(sideBySide, scene, win, "left", 0, 180, narrow), sideBySide, "右边一块已经最窄，往右拖不动，什么都不改");
+    const dragLeft = dockResizeSplit(sideBySide, scene, win, "left", 0, 60, narrow);
+    assert.deepEqual([drawn(dragLeft, narrow)("layersDock").width, drawn(dragLeft, narrow)("inspectorDock").width], [60, 120], "往左拖 60 跟着走");
+    assert.deepEqual(dragLeft.areas.left.groups.map((g) => g.size), [60, 280], "右边一块存的加上拖的距离，左边一块存成看到的宽度");
+    // 窗口宽 460：左停靠区剩 340，只削右边一块（220 / 120），两块各加减拖的距离
+    const roomy = dockWindowFrame(scene, win, { width: 460, height: 800 });
+    const dragRight = dockResizeSplit(sideBySide, scene, win, "left", 0, 260, roomy);
+    assert.deepEqual([drawn(dragRight, roomy)("layersDock").width, drawn(dragRight, roomy)("inspectorDock").width], [260, 80]);
+    assert.deepEqual(dragRight.areas.left.groups.map((g) => g.size), [260, 180]);
+    // 停靠区本身也拖不大（中央区已经最窄）：不改
+    assert.deepEqual(dockResizeArea(sideBySide, scene, win, "left", 220, narrow), sideBySide, "削窄的停靠区往外拖不动，什么都不改");
+
+    // 工具栏在窄窗口里折行撑高：顶部停靠区往上拖不动时不改，往下拖跟着走
+    const stacked = withLeft({ groups: [group("layersDock"), group("inspectorDock")] });
+    const wrapped = dockWindowFrame(scene, win, { width: 660, height: 800 });
+    const toolsH = drawn(stacked, wrapped)("toolsDock").height;
+    assert.ok(toolsH > 62 + 20, `窄窗口里工具栏折行撑高：${toolsH}`);
+    assert.deepEqual(dockResizeArea(stacked, scene, win, "top", toolsH - 20, wrapped), stacked, "已经是折行后最矮的高度，往上拖不动，存的 62 不变");
+    assert.equal(drawn(dockResizeArea(stacked, scene, win, "top", toolsH + 10, wrapped), wrapped)("toolsDock").height, toolsH + 10);
+    // 同一个窗口里上下叠放的分隔条：拖多少走多少，存的两块之和不变
+    const layersH = drawn(stacked, wrapped)("layersDock").height;
+    const splitDown = dockResizeSplit(stacked, scene, win, "left", 0, layersH + 60, wrapped);
+    assert.equal(drawn(splitDown, wrapped)("layersDock").height, layersH + 60);
+    assert.equal(
+      splitDown.areas.left.groups.reduce((acc, g) => acc + g.size!, 0),
+      stacked.areas.left.groups.reduce((acc, g) => acc + g.size!, 0),
+    );
+
+    // 中间夹着全部关掉的组：分隔条两边是第 0 组和第 2 组，关掉的第 1 组存的不动
+    const withClosed = withLeft({ groups: [group("layersDock"), group("timelineDock"), group("inspectorDock")] }, { bottom: { groups: [] } });
+    assert.equal(withClosed.areas.left.groups.length, 3);
+    const closedMiddle = dockWindowFrame(scene, win, undefined, (id) => id !== "timelineDock");
+    const before = drawn(withClosed, closedMiddle);
+    const resized = dockResizeSplit(withClosed, scene, win, "left", 0, before("layersDock").height + 40, closedMiddle);
+    const after = drawn(resized, closedMiddle);
+    assert.equal(resized.areas.left.groups[1].size, withClosed.areas.left.groups[1].size, "关掉的那组不动");
+    assert.deepEqual(
+      [after("layersDock").height - before("layersDock").height, before("inspectorDock").height - after("inspectorDock").height],
+      [40, 40],
+    );
+
+    // 左右并排的停靠区里夹着关掉的组，拖停靠区外边：厚度跟着走，关掉的那组存的不动
+    const closedSide = withLeft({ splitOrientation: "horizontal", groups: [group("layersDock", 200), group("timelineDock", 100), group("inspectorDock", 200)] }, { bottom: { groups: [] } });
+    const sideBefore = drawn(closedSide, closedMiddle);
+    const thickBefore = sideBefore("layersDock").width + sideBefore("inspectorDock").width;
+    const widened = dockResizeArea(closedSide, scene, win, "left", thickBefore + 40, closedMiddle);
+    const sideAfter = drawn(widened, closedMiddle);
+    assert.equal(sideAfter("layersDock").width + sideAfter("inspectorDock").width, thickBefore + 40, "拖多少宽多少");
+    assert.equal(widened.areas.left.groups[1].size, 100, "关掉的那组不动");
+
+    // 窄窗口里左右并排被削成 120 / 60，停靠区外边往里拖 20：右边一块已经最窄，只窄左边一块，里面的分隔条不跳
+    const shrunk = dockResizeArea(sideBySide, scene, win, "left", 160, narrow);
+    assert.deepEqual([drawn(shrunk, narrow)("layersDock").width, drawn(shrunk, narrow)("inspectorDock").width], [100, 60]);
+
+    // 窗口比设计的高（上下叠放按比例放大）：把第 0 组拖到最小，第 2 组存的不动、第 1 组补上
+    const three = withLeft({ groups: [group("layersDock"), group("inspectorDock"), group("timelineDock")] }, { bottom: { groups: [] } });
+    const tall = dockWindowFrame(scene, win, { width: 1280, height: 1600 });
+    const tallMin = dockResizeSplit(three, scene, win, "left", 0, 48, tall);
+    assert.equal(tallMin.areas.left.groups[2].size, three.areas.left.groups[2].size, "不相干的第 2 组存的不动");
+    assert.equal(
+      tallMin.areas.left.groups[0].size! + tallMin.areas.left.groups[1].size!,
+      three.areas.left.groups[0].size! + three.areas.left.groups[1].size!,
+      "拖的两组存的和不变",
+    );
+    assert.ok(drawn(tallMin, tall)("layersDock").height < drawn(three, tall)("layersDock").height, "往小拖有效");
+
+    // 顶部停靠区两条会折行的工具栏左右并排：拖宽一条、另一条变窄就多折一行，顶部撑高、左右停靠区变矮，
+    // 这是拖动带来的，分隔条照样拖多少走多少（不会因为别处跟着变了就不动）
+    const toolScene = structuredClone(scene);
+    const toolWin = toolScene.nodes[toolScene.root];
+    toolScene.nodes.tools2 = structuredClone(toolScene.nodes.toolsDock);
+    toolWin.docks = [...(toolWin.docks ?? []), "tools2"];
+    const twoTools = normalizeDockLayout(toolScene, {
+      ...toolWin,
+      dockLayout: { ...toolWin.dockLayout!, areas: { ...toolWin.dockLayout!.areas, top: { size: 62, groups: [group("toolsDock"), group("tools2")] } } },
+    });
+    const designFrame = dockWindowFrame(toolScene, toolWin);
+    const toolsBox = (spec: DockLayoutSpec, id: string) =>
+      computeDockWindowLayout(toolScene, toolScene.root, toolWin, designFrame.width, designFrame.midY, designFrame.midH, true, designFrame.isVisible, spec).dockBoxes.get(id)!;
+    const toolsW = toolsBox(twoTools, "toolsDock").width;
+    for (const d of [40, -40]) {
+      const moved = dockResizeSplit(twoTools, toolScene, toolWin, "top", 0, toolsW + d, designFrame);
+      assert.equal(toolsBox(moved, "toolsDock").width, toolsW + d, `并排的工具栏拖 ${d} 跟着走`);
+      assert.ok(toolsBox(moved, "toolsDock").height > toolsBox(twoTools, "toolsDock").height, "窄的那条多折一行，顶部撑高");
+    }
   }
 
   console.log("PASS 1. 停靠纯模型运算、layoutedit 同步、3组分栏缩放、关闭激活页签自动切换、持久化撤销重做与 FloatBox 独立显隐检查");

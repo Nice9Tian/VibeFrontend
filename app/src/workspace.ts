@@ -21,6 +21,7 @@ import {
   syncDockHeaderDom,
   syncDockSplittersDom,
   type DockArea,
+  type DockFrame,
   type DockLayoutSpec,
   type DockPreviewCallbacks,
 } from "./dock.ts";
@@ -161,14 +162,21 @@ export function createWorkspace(frame: HTMLElement, center: HTMLElement, panels:
     onFloat: (id, rect, commit = true) => apply((l, s, w) => dockFloat(l, s, w, id, rect), commit),
     onRestore: (id) => apply((l, s, w) => dockRestore(l, s, w, id)),
     onClose: (id) => setOpen(id, false),
-    onResizeArea: (area, value, commit = true) => apply((l, s, w) => dockResizeArea(l, s, w, area, value), commit),
-    onResizeSplit: (area, index, value, commit = true) => apply((l, s, w) => dockResizeSplit(l, s, w, area, index, value), commit),
+    // 分隔条按画出来的大小拖：工作区按容器现在的大小排、关掉的面板不画
+    onResizeArea: (area, value, commit = true, from) => apply((l, s, w) => dockResizeArea(from ?? l, s, w, area, value, frameNow()), commit),
+    onResizeSplit: (area, index, value, commit = true, from) =>
+      apply((l, s, w) => dockResizeSplit(from ?? l, s, w, area, index, value, frameNow()), commit),
   };
+
+  function frameNow(): DockFrame {
+    const { width, height } = size();
+    return { width, midY: 0, midH: height, isVisible: (id) => !closed.has(id) };
+  }
 
   function relayout(): void {
     const scene = sceneFor(layout);
-    const { width, height } = size();
-    const result = computeDockWindowLayout(scene, WIN, scene.nodes[WIN], width, 0, height, true, (id) => !closed.has(id), layout);
+    const drawnIn = frameNow();
+    const result = computeDockWindowLayout(scene, WIN, scene.nodes[WIN], drawnIn.width, drawnIn.midY, drawnIn.midH, true, drawnIn.isVisible, layout);
     for (const p of panels) {
       const parts = wrappers.get(p.id)!;
       const box = result.dockBoxes.get(p.id);
