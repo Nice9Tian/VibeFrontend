@@ -9,7 +9,11 @@ import {
   BUILTIN_TYPES,
   CONTAINER_DECL,
   declFor,
+  defaultSizeFor,
+  standardComponentsOf,
+  unitOf,
   effectsForComponent,
+  isBuiltinType,
   isPaintEffect,
   STANDARD_COMPONENTS,
   type ComponentDecl,
@@ -120,9 +124,14 @@ export function isSafePathSegment(seg: string): boolean {
   return true;
 }
 
-/** 判断一个名字是否为保留的内置节点类型或标准控件名（收藏与改名均不可占用）。 */
-export function isReservedComponentName(name: string): boolean {
-  return BUILTIN_TYPES.includes(name) || STANDARD_COMPONENTS.has(name);
+/**
+ * 判断一个名字是否为保留的内置节点类型或标准控件名（收藏与改名均不可占用）。
+ * kind 是这个名字用在哪类设计的项目里：界面设计里 Page、Group、Part 不是自带的类型，项目自己的控件可以叫这个名字。
+ * 不写时按哪类设计都不能用（收藏的素材会拖进各类设计的项目）。
+ */
+export function isReservedComponentName(name: string, kind?: Project["kind"]): boolean {
+  if (STANDARD_COMPONENTS.has(name)) return true;
+  return kind === undefined ? BUILTIN_TYPES.includes(name) : isBuiltinType(name, kind);
 }
 
 /** 从控件文件表中解析 component.json。 */
@@ -1075,7 +1084,8 @@ async function saveUserLibrary(items: LibraryItem[], removedIds: string[] = []):
 export interface LibraryHost {
   getProject(): Project;
   getMode(): "edit" | "preview";
-  getZoom(): number;
+  /** 屏幕上的一点 → 设计窗口里的坐标（画布单位）。用编辑器自己的换算：平面设计摊开时画布从负坐标开始，不能只除以缩放 */
+  clientToStage(clientX: number, clientY: number): { x: number; y: number };
   readText(path: string): Promise<string | null>;
   writeText(path: string, content: string): Promise<void>;
   removeFile?(path: string): Promise<void>;
@@ -1260,11 +1270,11 @@ async function promptRenameProjectComponent(
   if (!host) return;
   const rawNext = window.prompt("重命名控件类型（字母、数字、下划线）：", oldKey)?.trim() ?? "";
   if (!rawNext || rawNext === oldKey) return;
-  if (!isSafePathSegment(rawNext) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawNext) || isReservedComponentName(rawNext)) {
+  const project = host.getProject();
+  if (!isSafePathSegment(rawNext) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawNext) || isReservedComponentName(rawNext, project.kind ?? "ui")) {
     host.toast("控件类型名不合法，只能使用字母、数字和下划线且不能与内置类型或标准控件重名");
     return;
   }
-  const project = host.getProject();
   if (projectComponents[rawNext] || project.components.has(rawNext)) {
     host.toast(`控件类型“${rawNext}”已存在`);
     return;
@@ -1691,7 +1701,10 @@ function startLibraryDrag(down: PointerEvent, fav: LibraryItem, matchedLocalType
   down.preventDefault();
   const project = host.getProject();
   const decl = (matchedLocalType ? declFor(project, matchedLocalType) : null) ?? parseComponentDecl(fav.files, fav.type);
-  const size = decl.defaultSize ?? CONTAINER_DECL.defaultSize!;
+  // 拖着走的虚框按屏幕像素画；尺寸在声明里是按画布单位写的
+  const unitPx = unitOf(project.scene).px;
+  const natural = decl.defaultSize ?? CONTAINER_DECL.defaultSize!;
+  const size = { width: natural.width * unitPx, height: natural.height * unitPx };
   const ghost = document.createElement("div");
   ghost.id = "drag-ghost";
   ghost.style.width = `${size.width}px`;
@@ -1722,9 +1735,7 @@ function startLibraryDrag(down: PointerEvent, fav: LibraryItem, matchedLocalType
     const rect = stage.getBoundingClientRect();
     const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
     if (!inside) return;
-    const zoom = host.getZoom();
-    const px = (e.clientX - rect.left) / zoom;
-    const py = (e.clientY - rect.top) / zoom;
+    const { x: px, y: py } = host.clientToStage(e.clientX, e.clientY);
     const localType = await ensureFavoriteInProject(fav);
     if (localType) await host.addNodeAt(localType, px, py);
   };
@@ -2022,7 +2033,9 @@ export async function renderLibraryPalette(): Promise<void> {
         return;
       }
       down.preventDefault();
-      const size = (declFor(host.getProject(), type) ?? CONTAINER_DECL).defaultSize ?? CONTAINER_DECL.defaultSize!;
+      const natural = defaultSizeFor(host.getProject(), type);
+      const unitPx = unitOf(host.getProject().scene).px;
+      const size = { width: natural.width * unitPx, height: natural.height * unitPx };
       const ghost = document.createElement("div");
       ghost.id = "drag-ghost";
       ghost.style.width = `${size.width}px`;
@@ -2047,15 +2060,16 @@ export async function renderLibraryPalette(): Promise<void> {
         if (!stage) return;
         const rect = stage.getBoundingClientRect();
         const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
-        const zoom = host.getZoom();
-        if (inside) void host.addNodeAt(type, (e.clientX - rect.left) / zoom, (e.clientY - rect.top) / zoom);
+        if (!inside) return;
+        const pt = host.clientToStage(e.clientX, e.clientY);
+        void host.addNodeAt(type, pt.x, pt.y);
       };
       document.addEventListener("pointermove", place);
       document.addEventListener("pointerup", up);
     });
   };
 
-  for (const stdComp of STANDARD_COMPONENTS.values()) {
+  for (const stdComp of standardComponentsOf(host.getProject().kind).values()) {
     const type = stdComp.decl.type;
     const el = document.createElement("div");
     el.className = "palette-item";
@@ -2085,9 +2099,10 @@ export async function renderLibraryPalette(): Promise<void> {
     if (component.error) continue;
     const type = component.decl.type;
     const folder = component.folder ?? type;
+    // 界面设计项目自己叫 Page、Group、Part 的控件照旧列出来（这几个只在平面设计里是自带的）
     if (
-      isReservedComponentName(type) ||
-      isReservedComponentName(folder) ||
+      isReservedComponentName(type, project.kind ?? "ui") ||
+      isReservedComponentName(folder, project.kind ?? "ui") ||
       reconciled.linkedLocalTypes.has(type) ||
       reconciled.linkedLocalTypes.has(folder)
     ) {
