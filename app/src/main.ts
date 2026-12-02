@@ -3,6 +3,7 @@ import { isMap, parseDocument, type Document } from "yaml";
 import {
   computeDockWindowLayout,
   dockFindLocation,
+  dockWindowFrame,
   isDockArea,
   syncDockHeaderDom,
   syncDockSplittersDom,
@@ -1087,33 +1088,28 @@ function applyViews(): void {
       previewRuntime?.dockSetVisible(did, false);
       persistPreviewDockLayout("关闭停靠面板", false);
     },
-    onResizeArea: (area, size, commit = true) => {
-      previewRuntime?.dockResizeArea(area, size);
+    // 分隔条按画出来的大小拖：窗口这时按多大排（电脑预览里拖过窗口大小时不是设计的尺寸）一起交过去
+    onResizeArea: (area, size, commit = true, from) => {
+      previewRuntime?.dockResizeArea(area, size, rootId, rootLayoutSize(rootNode), from);
       persistPreviewDockLayout("调整停靠区大小", commit);
     },
-    onResizeSplit: (area, idx, size, commit = true) => {
-      previewRuntime?.dockResizeSplit(area, idx, size, rootId, rootLayoutSize(rootNode));
+    onResizeSplit: (area, idx, size, commit = true, from) => {
+      previewRuntime?.dockResizeSplit(area, idx, size, rootId, rootLayoutSize(rootNode), from);
       persistPreviewDockLayout("调整并排分栏大小", commit);
     },
   };
 
   if (rootNode && isPartitionedWindow(rootNode)) {
-    const menuH = rootNode.menuBar ? Math.max(0, Math.round(rootNode.menuBar.height ?? 28)) : 0;
-    const statusNode = rootNode.statusBar ? project.scene.nodes[rootNode.statusBar] : undefined;
-    const statusVis = statusNode && rootNode.statusBar ? runtime.view(rootNode.statusBar).visible : false;
-    const statusH = statusNode && statusVis ? Math.round(statusNode.height ?? 28) : 0;
-    const midY = menuH;
-    const windowSize = rootLayoutSize(rootNode);
-    const midH = Math.max(0, windowSize.height - menuH - statusH);
+    const frame = dockWindowFrame(project.scene, rootNode, rootLayoutSize(rootNode), (nid) => runtime.view(nid).visible);
     const dockRes = computeDockWindowLayout(
       project.scene,
       rootId,
       rootNode,
-      windowSize.width,
-      midY,
-      midH,
+      frame.width,
+      frame.midY,
+      frame.midH,
       true,
-      (nid) => runtime.view(nid).visible,
+      frame.isVisible,
       runtime.getDockLayout(rootId),
     );
     dockInfoMap = dockRes.activeTabByDock;
