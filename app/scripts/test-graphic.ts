@@ -295,7 +295,7 @@ async function checkTests(): Promise<void> {
   });
 }
 
-const SETTLE =`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 150))))`;
+const SETTLE = `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 150))))`;
 
 async function editorTests(): Promise<void> {
   const dir = copyExample();
