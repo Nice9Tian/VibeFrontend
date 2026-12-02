@@ -246,7 +246,9 @@ function snapDockWidth(size: number, dock: SceneNode): number {
 function snapSideAreas(areas: Record<DockArea, DockAreaSpec>, scene: Scene): void {
   for (const area of ["left", "right"] as const) {
     const areaSpec = areas[area];
-    const dock = areaSpec.groups.flatMap((g) => g.tabs).map((id) => scene.nodes[id]).find((n) => n?.widthStep);
+    // 不用 flatMap：这段会打包进导出的 Qt 界面运行时，Qt 的 JS 引擎没有 Array.prototype.flatMap
+    const tabs = ([] as string[]).concat(...areaSpec.groups.map((g) => g.tabs));
+    const dock = tabs.map((id) => scene.nodes[id]).find((n) => n?.widthStep);
     if (!dock) continue;
     const orient = areaSpec.splitOrientation ?? defaultSplitOrientation(area);
     if (areaSpec.groups.length >= 2 && orient !== defaultSplitOrientation(area)) continue;
