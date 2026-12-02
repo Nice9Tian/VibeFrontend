@@ -767,6 +767,7 @@ export default function paint(el, { props, width, height }) {
 ```
 
 - 停靠面板节点的 `type` 为 `"Dock"`，用 `dockArea` 指定默认停在 `"left"`、`"right"`、`"top"` 或 `"bottom"`，用 `title` 指定标题栏文字，`headerHeight` 指定标题栏高度（默认 26）。
+- 停靠面板可以写 `widthStep` 和 `widthBase`（可省略，默认 0）：停在左右区时，宽度吸附到最近的 `widthBase + n × widthStep`（`n` 至少是 1），例如 `"widthStep": 50, "widthBase": 10` 只能是 60、110、160……。拖分隔条、打开设计文件、把面板移到左右区都按这个规则走。同一区里有多个面板写了 `widthStep` 时取排在最前的；最窄是第一档，但不低于 60（和排版算左右区宽度时的下限一致）；最宽是不超过 900 的最大一档，所以上面的例子最窄停在 60。浮动、停在顶部底部、同一区沿宽度方向并排时不吸附。这条只在网页运行层生效，导出成 Qt 后不吸附。在工具里选中停靠面板，布局页签可以改这两个值。
 - 在预览模式和导出的 Qt 界面中，停靠面板支持完整的停靠操作与同一套落点判定规则（`app/src/dock.ts` 的 `computeDropAction` 与 `Ui.cpp` 的 `Ui::Private::dockDropActionAt`；编辑模式下往主窗口拖放 `Dock` 时由 `app/src/model.ts` 的 `computeDockDropTarget` 判定四侧停靠区）：
   1. **四边吸附（`move`）**：按住面板标题栏拖到主窗口内侧边缘带（左右距窗口边缘 `28px` 以内，上下含菜单栏/状态栏偏移共 `56px` 以内），吸附到对应停靠区。
   2. **区内并排分栏（`split`）**：拖向另一个可见已停靠面板的四边边缘带（沿该停靠区主分栏轴方向——左右停靠区默认垂直 `vertical`、上下停靠区默认水平 `horizontal`，或按当前 `splitOrientation`——前后边缘比例为 `25%` 即 `0.25`；沿次分栏轴方向前后边缘比例为 `22%` 即 `0.22`），在同一停靠区内按 `before` / `after`（`horizontal` / `vertical`）拆分为并排或上下分栏。

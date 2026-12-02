@@ -4089,6 +4089,34 @@ var VF = (function(exports) {
 		}
 		return out;
 	}
+	const DOCK_WIDTH_MIN = 80;
+	/** 写了档位的面板可以窄到第一档，和排版算宽度时的下限一致 */
+	const DOCK_WIDTH_STEP_MIN = 60;
+	const DOCK_WIDTH_MAX = 900;
+	/** 取最近的 widthBase + n × widthStep（n ≥ 1），不超出左右停靠区的宽度范围。 */
+	function snapDockWidth(size, dock) {
+		var _dock$widthBase;
+		const step = dock.widthStep;
+		const base = (_dock$widthBase = dock.widthBase) !== null && _dock$widthBase !== void 0 ? _dock$widthBase : 0;
+		const most = Math.max(1, Math.floor((DOCK_WIDTH_MAX - base) / step));
+		const n = Math.min(most, Math.max(1, Math.round((size - base) / step)));
+		return Math.max(DOCK_WIDTH_STEP_MIN, base + n * step);
+	}
+	/**
+	* 左右停靠区里有写了 widthStep 的面板时，宽度吸附到它的档位上；有多个时取排在最前的。
+	* 沿宽度方向并排时不吸附，那时的宽度是各组之和。
+	*/
+	function snapSideAreas(areas, scene) {
+		for (const area of ["left", "right"]) {
+			var _areaSpec$splitOrient, _areaSpec$size;
+			const areaSpec = areas[area];
+			const dock = [].concat(...areaSpec.groups.map((g) => g.tabs)).map((id) => scene.nodes[id]).find((n) => n === null || n === void 0 ? void 0 : n.widthStep);
+			if (!dock) continue;
+			const orient = (_areaSpec$splitOrient = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient !== void 0 ? _areaSpec$splitOrient : defaultSplitOrientation(area);
+			if (areaSpec.groups.length >= 2 && orient !== defaultSplitOrientation(area)) continue;
+			areaSpec.size = snapDockWidth((_areaSpec$size = areaSpec.size) !== null && _areaSpec$size !== void 0 ? _areaSpec$size : prefWidth(dock), dock);
+		}
+	}
 	/**
 	* 将窗口节点上的 dockLayout（或回退自 docks + dockArea）归一化为完整的 DockLayoutSpec。
 	*/
@@ -4149,6 +4177,7 @@ var VF = (function(exports) {
 				active: did
 			});
 		}
+		snapSideAreas(areas, scene);
 		const out = {
 			areas,
 			floating
@@ -4170,8 +4199,8 @@ var VF = (function(exports) {
 				delete areaSpec.splitOrientation;
 				delete areaSpec.groups[0].size;
 			} else {
-				var _areaSpec$splitOrient;
-				const orient = (_areaSpec$splitOrient = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient !== void 0 ? _areaSpec$splitOrient : defaultSplitOrientation(area);
+				var _areaSpec$splitOrient2;
+				const orient = (_areaSpec$splitOrient2 = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient2 !== void 0 ? _areaSpec$splitOrient2 : defaultSplitOrientation(area);
 				areaSpec.splitOrientation = orient;
 				const refSpan = computeReferenceAreaSplitSpan(out, scene, winNode, area);
 				const isPerpendicularSplit = orient === defaultSplitOrientation(area);
@@ -4386,12 +4415,12 @@ var VF = (function(exports) {
 	}
 	/** 拖动停靠区与中央区之间的分隔条，调整停靠区厚度（宽度或高度）。 */
 	function dockResizeArea(layout, scene, winNode, area, size) {
-		var _areaSpec$splitOrient3, _winNode$width9, _winNode$height9;
+		var _areaSpec$splitOrient4, _winNode$width9, _winNode$height9;
 		const next = cloneDockLayout(layout);
-		const clamped = Math.max(area === "left" || area === "right" ? 80 : 48, Math.min(900, Math.round(size)));
+		const clamped = Math.max(area === "left" || area === "right" ? DOCK_WIDTH_MIN : 48, Math.min(DOCK_WIDTH_MAX, Math.round(size)));
 		const areaSpec = next.areas[area];
 		areaSpec.size = clamped;
-		const orient = (_areaSpec$splitOrient3 = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient3 !== void 0 ? _areaSpec$splitOrient3 : defaultSplitOrientation(area);
+		const orient = (_areaSpec$splitOrient4 = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient4 !== void 0 ? _areaSpec$splitOrient4 : defaultSplitOrientation(area);
 		if (areaSpec.groups.length >= 2 && orient !== defaultSplitOrientation(area)) {
 			const scaled = distributeGroupAxisSizes(clamped, areaSpec.groups.map((group) => {
 				var _ref6;
@@ -4417,7 +4446,7 @@ var VF = (function(exports) {
 		}));
 	}
 	function computeReferenceAreaSplitSpan(layout, scene, winNode, area, windowSize) {
-		var _winNode$menuBar$heig, _statusNode$height, _areaSpec$splitOrient4, _layout$areas$top$gro2, _layout$areas$top4, _layout$areas$bottom$2, _layout$areas$bottom4;
+		var _winNode$menuBar$heig, _statusNode$height, _areaSpec$splitOrient5, _layout$areas$top$gro2, _layout$areas$top4, _layout$areas$bottom$2, _layout$areas$bottom4;
 		const W = windowSize && windowSize.width > 0 ? windowSize.width : (winNode === null || winNode === void 0 ? void 0 : winNode.width) && winNode.width > 0 ? winNode.width : 1280;
 		const H = windowSize && windowSize.height > 0 ? windowSize.height : (winNode === null || winNode === void 0 ? void 0 : winNode.height) && winNode.height > 0 ? winNode.height : 800;
 		const menuH = (winNode === null || winNode === void 0 ? void 0 : winNode.menuBar) ? Math.max(0, Math.round((_winNode$menuBar$heig = winNode.menuBar.height) !== null && _winNode$menuBar$heig !== void 0 ? _winNode$menuBar$heig : 28)) : 0;
@@ -4425,12 +4454,12 @@ var VF = (function(exports) {
 		const statusH = statusNode ? Math.round((_statusNode$height = statusNode.height) !== null && _statusNode$height !== void 0 ? _statusNode$height : 28) : 0;
 		const midH = Math.max(0, H - menuH - statusH);
 		const areaSpec = layout.areas[area];
-		if (((_areaSpec$splitOrient4 = areaSpec === null || areaSpec === void 0 ? void 0 : areaSpec.splitOrientation) !== null && _areaSpec$splitOrient4 !== void 0 ? _areaSpec$splitOrient4 : defaultSplitOrientation(area)) === "horizontal") {
-			var _areaSpec$groups$0$ac2, _areaSpec$groups$, _areaSpec$groups$2, _areaSpec$size;
+		if (((_areaSpec$splitOrient5 = areaSpec === null || areaSpec === void 0 ? void 0 : areaSpec.splitOrientation) !== null && _areaSpec$splitOrient5 !== void 0 ? _areaSpec$splitOrient5 : defaultSplitOrientation(area)) === "horizontal") {
+			var _areaSpec$groups$0$ac2, _areaSpec$groups$, _areaSpec$groups$2, _areaSpec$size2;
 			if (area === "top" || area === "bottom") return W;
 			const firstId = (_areaSpec$groups$0$ac2 = areaSpec === null || areaSpec === void 0 || (_areaSpec$groups$ = areaSpec.groups[0]) === null || _areaSpec$groups$ === void 0 ? void 0 : _areaSpec$groups$.active) !== null && _areaSpec$groups$0$ac2 !== void 0 ? _areaSpec$groups$0$ac2 : areaSpec === null || areaSpec === void 0 || (_areaSpec$groups$2 = areaSpec.groups[0]) === null || _areaSpec$groups$2 === void 0 ? void 0 : _areaSpec$groups$2.tabs[0];
 			const firstNode = firstId ? scene.nodes[firstId] : void 0;
-			return Math.max(80, Math.round((_areaSpec$size = areaSpec === null || areaSpec === void 0 ? void 0 : areaSpec.size) !== null && _areaSpec$size !== void 0 ? _areaSpec$size : firstNode ? prefWidth(firstNode) : 240));
+			return Math.max(80, Math.round((_areaSpec$size2 = areaSpec === null || areaSpec === void 0 ? void 0 : areaSpec.size) !== null && _areaSpec$size2 !== void 0 ? _areaSpec$size2 : firstNode ? prefWidth(firstNode) : 240));
 		}
 		let topH = 0;
 		if (((_layout$areas$top$gro2 = (_layout$areas$top4 = layout.areas.top) === null || _layout$areas$top4 === void 0 ? void 0 : _layout$areas$top4.groups.length) !== null && _layout$areas$top$gro2 !== void 0 ? _layout$areas$top$gro2 : 0) > 0) {
@@ -4452,7 +4481,7 @@ var VF = (function(exports) {
 	}
 	/** 拖动同一停靠区内并排组之间的分隔条，仅在相邻的第 groupIndex 与第 groupIndex+1 组之间重新分配尺寸，保持其余组不变。 */
 	function dockResizeSplit(layout, scene, winNode, area, groupIndex, size, windowSize) {
-		var _areaSpec$groups, _areaSpec$splitOrient5, _winNode$width12, _winNode$height12;
+		var _areaSpec$groups, _areaSpec$splitOrient6, _winNode$width12, _winNode$height12;
 		const next = cloneDockLayout(layout);
 		const areaSpec = next.areas[area];
 		const groups = (_areaSpec$groups = areaSpec === null || areaSpec === void 0 ? void 0 : areaSpec.groups) !== null && _areaSpec$groups !== void 0 ? _areaSpec$groups : [];
@@ -4465,7 +4494,7 @@ var VF = (function(exports) {
 				dockLayout: next
 			}));
 		}
-		const orient = (_areaSpec$splitOrient5 = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient5 !== void 0 ? _areaSpec$splitOrient5 : defaultSplitOrientation(area);
+		const orient = (_areaSpec$splitOrient6 = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient6 !== void 0 ? _areaSpec$splitOrient6 : defaultSplitOrientation(area);
 		const minEach = orient === "horizontal" ? 60 : 48;
 		if (groups.length === 1 || groupIndex === groups.length - 1) {
 			var _winNode$width11, _winNode$height11;
@@ -4910,9 +4939,9 @@ var VF = (function(exports) {
 	function effectiveDockLayout(layout, boxOf) {
 		const out = cloneDockLayout(layout);
 		for (const area of DOCK_AREAS) {
-			var _areaSpec$splitOrient6;
+			var _areaSpec$splitOrient7;
 			const areaSpec = out.areas[area];
-			const orient = (_areaSpec$splitOrient6 = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient6 !== void 0 ? _areaSpec$splitOrient6 : defaultSplitOrientation(area);
+			const orient = (_areaSpec$splitOrient7 = areaSpec.splitOrientation) !== null && _areaSpec$splitOrient7 !== void 0 ? _areaSpec$splitOrient7 : defaultSplitOrientation(area);
 			const horizontalThickness = area === "left" || area === "right";
 			const alongThickness = orient !== defaultSplitOrientation(area);
 			const shown = [];
