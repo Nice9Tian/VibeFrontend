@@ -106,7 +106,8 @@ class BrokenWorkspaceError extends Error {
 function readWorkspaceProjects(workspaceFile: string): StoredProject[] {
   let text: string;
   try {
-    text = fs.readFileSync(workspaceFile, "utf8");
+    // 记事本、PowerShell 5.1 存的 UTF-8 文件开头会带 BOM，内容本身没错，JSON.parse 不认它，先去掉
+    text = fs.readFileSync(workspaceFile, "utf8").replace(/^﻿/, "");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw new BrokenWorkspaceError(workspaceFile, `读不出来（${(e as Error).message}）`);

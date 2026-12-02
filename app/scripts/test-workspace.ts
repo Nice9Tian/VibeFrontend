@@ -392,7 +392,7 @@ async function main(): Promise<void> {
       assert.equal(projectPageUrl(null, "sub"), "/?part=sub");
     });
 
-    await test("清单文件写坏了（手改多了个逗号）：改清单的接口都回 409、不覆盖它，重启开发服务器也不覆盖", async () => {
+    await test("清单文件写坏了（手改多了个逗号）：改清单的接口都回 409、不覆盖它，重启开发服务器也不覆盖；修好了或只是开头带 BOM 时照常", async () => {
       const broken = `{\n  "version": 1,\n  "projects": [\n    { "id": "${idA}", "path": ${JSON.stringify(dirA)}, "lastOpened": "" },\n    { "id": "${idB}", "path": ${JSON.stringify(dirB)}, "lastOpened": "" },\n  ]\n}\n`;
       fs.writeFileSync(workspaceFile, broken, "utf8");
       const post = (endpoint: string, body: unknown) =>
@@ -437,6 +437,13 @@ async function main(): Promise<void> {
       assert.equal(fixed.error, undefined);
       assert.deepEqual(fixed.projects.map((p) => p.id), [idA, idB]);
       assert.equal((await post("touch", { id: idB })).status, 200);
+
+      // 记事本或 PowerShell 5.1 存成带 BOM 的 UTF-8：内容是对的，照常认，不当成写坏了
+      fs.writeFileSync(workspaceFile, `﻿${broken.replace("},\n  ]", "}\n  ]")}`, "utf8");
+      const withBom = (await (await fetch(`${base}/__workspace/projects`)).json()) as { projects: WorkspaceProject[]; error?: string };
+      assert.equal(withBom.error, undefined, `带 BOM 的清单不算坏：${withBom.error}`);
+      assert.deepEqual(withBom.projects.map((p) => p.id), [idA, idB]);
+      assert.equal((await post("touch", { id: idA })).status, 200);
     });
   } finally {
     await server.close();
