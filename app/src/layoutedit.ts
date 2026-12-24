@@ -521,7 +521,7 @@ export function setDockPanelArea(
   dockId: string,
   dockArea: DockArea,
   insertIndexInArea?: number,
-  patch?: { headerHeight?: number; title?: string; width?: number; height?: number },
+  patch?: { headerHeight?: number; title?: string; width?: number; height?: number; widthStep?: number; widthBase?: number },
 ): boolean {
   const d = scene.nodes[dockId];
   const winNode = scene.nodes[scene.root];
@@ -555,6 +555,14 @@ export function setDockPanelArea(
     if (patch.height !== undefined && Number.isFinite(patch.height)) {
       d.height = Math.max(40, Math.round(patch.height));
     }
+    if (patch.widthStep !== undefined && Number.isFinite(patch.widthStep)) {
+      if (patch.widthStep > 0) d.widthStep = Math.round(patch.widthStep);
+      else delete d.widthStep;
+    }
+    if (patch.widthBase !== undefined && Number.isFinite(patch.widthBase)) {
+      d.widthBase = Math.max(0, Math.round(patch.widthBase));
+    }
+    if (d.widthStep === undefined || !d.widthBase) delete d.widthBase;
   }
 
   winNode.docks ??= [];
@@ -1221,6 +1229,26 @@ export function renderLayoutEditPane(): void {
           onChange: (val) => {
             if (setDockPanelArea(scene, selectedId, curArea, undefined, { headerHeight: val })) {
               void deps?.saveScene({ label: `修改停靠面板 ${selectedId} 标题栏高度` });
+            }
+          },
+        }),
+        makeNumberField("宽度步进（0 不吸附）", n.widthStep ?? 0, {
+          attr: ["data-layout-field", "widthStep"],
+          disabled: locked,
+          min: 0,
+          onChange: (val) => {
+            if (setDockPanelArea(scene, selectedId, curArea, undefined, { widthStep: val })) {
+              void deps?.saveScene({ label: `修改停靠面板 ${selectedId} 宽度步进` });
+            }
+          },
+        }),
+        makeNumberField("宽度起点", n.widthBase ?? 0, {
+          attr: ["data-layout-field", "widthBase"],
+          disabled: locked || !n.widthStep,
+          min: 0,
+          onChange: (val) => {
+            if (setDockPanelArea(scene, selectedId, curArea, undefined, { widthBase: val })) {
+              void deps?.saveScene({ label: `修改停靠面板 ${selectedId} 宽度起点` });
             }
           },
         }),
