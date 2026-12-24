@@ -1466,6 +1466,108 @@ async function standaloneUiTests(): Promise<void> {
         const saved = JSON.parse(fs.readFileSync(path.join(dir, ".designer/preview.json"), "utf8")) as { device: string };
         assert.equal(saved.device, "desktop");
       });
+
+      await test("AnimeAn 预览图层树（Issue #14）：4 种鼠标拖放操作、插入指示线位置与图层组（展开/折叠）拖到空白处整体移动", async () => {
+        // 切到原样 1:1 视图并重启预览状态，确保图层树回到初始 3 行：[角色图层组(0), 人物线稿(1), 远景背景层(0)]
+        await clickIn(cdp, '#board-bar [data-device="plain"]');
+        await wait(600);
+        const resetPreview = async () => {
+          await cdp.evaluate(`document.getElementById("restart")?.click()`);
+          await wait(450);
+        };
+        const readTreeRows = () =>
+          cdp.evaluate<Array<{ rowIdx: number; id: string; text: string; depth: number }>>(`(() => {
+            const doc = document.getElementById("stage-iframe").contentDocument;
+            return [...doc.querySelectorAll('[data-vf-id="layerList"] .vf-std-tree-row')].map((r) => ({
+              rowIdx: Number(r.dataset.vfRow),
+              id: r.dataset.vfItemId ?? "",
+              text: r.querySelector(".vf-std-tree-text")?.textContent ?? "",
+              depth: Math.round(((parseFloat(r.style.paddingLeft) || 6) - 6) / 14),
+            }));
+          })()`);
+
+        // 在真实渲染的 layerList 上触发 dragstart → dragover（检查 .vf-std-tree-dropline 位置）→ drop
+        const dragTreeRow = (fromVisibleIdx: number, target: { kind: "row"; visibleIdx: number; ratio: number } | { kind: "blank"; offsetBelow: number }) =>
+          cdp.evaluate<{ lineTop: number; expectedLineTop: number }>(`(() => {
+            const doc = document.getElementById("stage-iframe").contentDocument;
+            const win = doc.defaultView;
+            const tree = doc.querySelector('[data-vf-id="layerList"] .vf-std-tree');
+            const rows = [...tree.querySelectorAll(".vf-std-tree-row")];
+            const src = rows[${fromVisibleIdx}];
+            if (!src) throw new Error("Missing source row " + ${fromVisibleIdx});
+            const srcRect = src.getBoundingClientRect();
+            const treeRect = tree.getBoundingClientRect();
+            let clientY = 0;
+            let expectedLineTop = 0;
+            const t = ${JSON.stringify(target)};
+            if (t.kind === "blank") {
+              const lastRect = rows[rows.length - 1].getBoundingClientRect();
+              clientY = lastRect.bottom + t.offsetBelow;
+              expectedLineTop = Math.round(lastRect.bottom + 1 - treeRect.top + tree.scrollTop) - 1;
+            } else {
+              const dstRect = rows[t.visibleIdx].getBoundingClientRect();
+              clientY = dstRect.top + dstRect.height * t.ratio;
+              if (t.ratio < 0.5) {
+                const prevBottom = t.visibleIdx > 0 ? rows[t.visibleIdx - 1].getBoundingClientRect().bottom : dstRect.top - 2;
+                expectedLineTop = Math.round((prevBottom + dstRect.top) / 2 - treeRect.top + tree.scrollTop) - 1;
+              } else if (t.visibleIdx + 1 < rows.length) {
+                const nextTop = rows[t.visibleIdx + 1].getBoundingClientRect().top;
+                expectedLineTop = Math.round((dstRect.bottom + nextTop) / 2 - treeRect.top + tree.scrollTop) - 1;
+              } else {
+                expectedLineTop = Math.round(dstRect.bottom + 1 - treeRect.top + tree.scrollTop) - 1;
+              }
+            }
+            const clientX = Math.round(treeRect.left + treeRect.width / 2);
+            const dt = new win.DataTransfer();
+            src.dispatchEvent(new win.DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY: Math.round(srcRect.top + srcRect.height / 2) }));
+            tree.dispatchEvent(new win.DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+            tree.dispatchEvent(new win.DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+            const line = tree.querySelector(".vf-std-tree-dropline");
+            if (!line) throw new Error("dragover 期间未显示插入指示线 .vf-std-tree-dropline");
+            const lineTop = parseFloat(line.style.top);
+            tree.dispatchEvent(new win.DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+            src.dispatchEvent(new win.DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+            return { lineTop, expectedLineTop };
+          })()`);
+
+        // 1) Issue #14 表第 1 项：第 3 行（远景背景层）拖到第 1 行上半部
+        await resetPreview();
+        const r1 = await dragTreeRow(2, { kind: "row", visibleIdx: 0, ratio: 0.2 });
+        assert.ok(Math.abs(r1.lineTop - r1.expectedLineTop) <= 1, `插入线位置应匹配：${r1.lineTop} vs ${r1.expectedLineTop}`);
+        assert.deepEqual((await readTreeRows()).map((r) => [r.text, r.depth]), [["远景背景层", 0], ["角色图层组", 0], ["人物线稿", 1]]);
+
+        // 2) Issue #14 表第 2 项：第 3 行（远景背景层）拖到第 2 行（人物线稿）上半部 -> 进入角色图层组，depth=1
+        await resetPreview();
+        const r2 = await dragTreeRow(2, { kind: "row", visibleIdx: 1, ratio: 0.2 });
+        assert.ok(Math.abs(r2.lineTop - r2.expectedLineTop) <= 1, `插入线位置应匹配：${r2.lineTop} vs ${r2.expectedLineTop}`);
+        assert.deepEqual((await readTreeRows()).map((r) => [r.text, r.depth]), [["角色图层组", 0], ["远景背景层", 1], ["人物线稿", 1]]);
+
+        // 3) Issue #14 表第 3 项：第 1 行拖到第 2 行（先展开 3 个独立顶层项：把人物线稿拖出到第 1 行上方得到 [人物线稿(0), 角色图层组(0), 远景背景层(0)]，再把第 1 行拖到第 2 行下半部）
+        await resetPreview();
+        await dragTreeRow(1, { kind: "row", visibleIdx: 0, ratio: 0.2 });
+        assert.deepEqual((await readTreeRows()).map((r) => [r.text, r.depth]), [["人物线稿", 0], ["角色图层组", 0], ["远景背景层", 0]]);
+        const r3 = await dragTreeRow(0, { kind: "row", visibleIdx: 1, ratio: 0.8 });
+        assert.ok(Math.abs(r3.lineTop - r3.expectedLineTop) <= 1, `插入线位置应匹配：${r3.lineTop} vs ${r3.expectedLineTop}`);
+        assert.deepEqual((await readTreeRows()).map((r) => [r.text, r.depth]), [["角色图层组", 0], ["人物线稿", 1], ["远景背景层", 0]]);
+
+        // 4) Issue #14 表第 4 项 + 核心复现（展开态）：把"角色图层组"拖到列表下方空白处 -> 整组连同"人物线稿"一起移到"远景背景层"之后
+        await resetPreview();
+        const r4 = await dragTreeRow(0, { kind: "blank", offsetBelow: 36 });
+        assert.ok(Math.abs(r4.lineTop - r4.expectedLineTop) <= 1, `空白处插入线位置应匹配：${r4.lineTop} vs ${r4.expectedLineTop}`);
+        assert.deepEqual((await readTreeRows()).map((r) => [r.text, r.depth]), [["远景背景层", 0], ["角色图层组", 0], ["人物线稿", 1]]);
+
+        // 5) Issue #14 核心复现（折叠态）：先折叠"角色图层组"，再把它拖到列表下方空白处，再展开确认"人物线稿"跟着一起移过来了且 depth=1
+        await resetPreview();
+        await cdp.evaluate(`document.getElementById("stage-iframe").contentDocument.querySelector('[data-vf-id="layerList"] .vf-std-tree-row[data-vf-item-id="grp_char"] [data-vf-action="collapse"]').click()`);
+        await wait(250);
+        assert.deepEqual((await readTreeRows()).map((r) => r.text), ["角色图层组", "远景背景层"], "折叠后只显示 2 行");
+        const r5 = await dragTreeRow(0, { kind: "blank", offsetBelow: 36 });
+        assert.ok(Math.abs(r5.lineTop - r5.expectedLineTop) <= 1, `折叠态空白处插入线位置应匹配：${r5.lineTop} vs ${r5.expectedLineTop}`);
+        assert.deepEqual((await readTreeRows()).map((r) => r.text), ["远景背景层", "角色图层组"]);
+        await cdp.evaluate(`document.getElementById("stage-iframe").contentDocument.querySelector('[data-vf-id="layerList"] .vf-std-tree-row[data-vf-item-id="grp_char"] [data-vf-action="collapse"]').click()`);
+        await wait(250);
+        assert.deepEqual((await readTreeRows()).map((r) => [r.text, r.depth]), [["远景背景层", 0], ["角色图层组", 0], ["人物线稿", 1]]);
+      });
     },
     { page: "/?preview=1", width: 1280, height: 900 },
   );

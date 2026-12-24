@@ -2433,12 +2433,26 @@ bool Ui::eventFilter(QObject *watched, QEvent *event)
                     const int fromRow = (mime && mime->property("vfDragFromRow").isValid())
                         ? mime->property("vfDragFromRow").toInt()
                         : (tree->currentItem() ? tree->currentItem()->data(0, Qt::UserRole).toInt() : -1);
-                    QTreeWidgetItem *targetItem = tree->itemAt(dropEv->position().toPoint());
-                    const int toRow = (mime && mime->property("vfDragToRow").isValid())
-                        ? mime->property("vfDragToRow").toInt()
-                        : (targetItem
-                               ? targetItem->data(0, Qt::UserRole).toInt()
-                               : qMax(0, tree->topLevelItemCount() - 1));
+                    int toRow = -1;
+                    if (mime && mime->property("vfDragToRow").isValid()) {
+                        toRow = mime->property("vfDragToRow").toInt();
+                    } else {
+                        const QPoint dropPos = dropEv->position().toPoint();
+                        const int totalCount = tree->topLevelItemCount();
+                        int insertBefore = totalCount;
+                        for (int i = 0; i < totalCount; ++i) {
+                            QTreeWidgetItem *it = tree->topLevelItem(i);
+                            if (!it || it->isHidden())
+                                continue;
+                            const QRect rect = tree->visualItemRect(it);
+                            if (dropPos.y() < rect.center().y()) {
+                                insertBefore = it->data(0, Qt::UserRole).toInt();
+                                break;
+                            }
+                        }
+                        const int rawTo = (fromRow >= 0 && fromRow < insertBefore) ? (insertBefore - 1) : insertBefore;
+                        toRow = qBound(0, rawTo, qMax(0, totalCount - 1));
+                    }
                     if (fromRow >= 0 && toRow >= 0) {
                         dropEv->acceptProposedAction();
                         if (fromRow != toRow)
@@ -2456,12 +2470,26 @@ bool Ui::eventFilter(QObject *watched, QEvent *event)
                     const int fromRow = (mime && mime->property("vfDragFromRow").isValid())
                         ? mime->property("vfDragFromRow").toInt()
                         : list->currentRow();
-                    const QModelIndex targetIdx = list->indexAt(dropEv->position().toPoint());
-                    const int toRow = (mime && mime->property("vfDragToRow").isValid())
-                        ? mime->property("vfDragToRow").toInt()
-                        : (targetIdx.isValid()
-                               ? targetIdx.row()
-                               : qMax(0, list->count() - 1));
+                    int toRow = -1;
+                    if (mime && mime->property("vfDragToRow").isValid()) {
+                        toRow = mime->property("vfDragToRow").toInt();
+                    } else {
+                        const QPoint dropPos = dropEv->position().toPoint();
+                        const int totalCount = list->count();
+                        int insertBefore = totalCount;
+                        for (int i = 0; i < totalCount; ++i) {
+                            QListWidgetItem *it = list->item(i);
+                            if (!it || it->isHidden())
+                                continue;
+                            const QRect rect = list->visualItemRect(it);
+                            if (dropPos.y() < rect.center().y()) {
+                                insertBefore = i;
+                                break;
+                            }
+                        }
+                        const int rawTo = (fromRow >= 0 && fromRow < insertBefore) ? (insertBefore - 1) : insertBefore;
+                        toRow = qBound(0, rawTo, qMax(0, totalCount - 1));
+                    }
                     if (fromRow >= 0 && toRow >= 0) {
                         dropEv->acceptProposedAction();
                         if (fromRow != toRow)
@@ -4483,6 +4511,10 @@ void Ui::Private::applyView()
                                 }
                                 QListWidgetItem *lwItem = list->item(i);
                                 lwItem->setText(text);
+                                if (draggable)
+                                    lwItem->setFlags((lwItem->flags() | Qt::ItemIsDragEnabled) & ~Qt::ItemIsDropEnabled);
+                                else
+                                    lwItem->setFlags(lwItem->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
                                 if (mutedFrom >= 0 && i >= mutedFrom)
                                     lwItem->setForeground(QColor(100, 116, 139));
                                 else
@@ -4503,6 +4535,10 @@ void Ui::Private::applyView()
                             tree->setDropIndicatorShown(draggable);
                             tree->setDragDropMode(draggable ? QAbstractItemView::InternalMove : QAbstractItemView::NoDragDrop);
                             tree->setDefaultDropAction(Qt::MoveAction);
+                            if (draggable)
+                                tree->invisibleRootItem()->setFlags(tree->invisibleRootItem()->flags() | Qt::ItemIsDropEnabled);
+                            else
+                                tree->invisibleRootItem()->setFlags(tree->invisibleRootItem()->flags() & ~Qt::ItemIsDropEnabled);
                             const QList<FlatTreeRow> rows = buildFlatTreeRows(props.property(QStringLiteral("items")).toVariant().toList());
                             const int curRow = props.property(QStringLiteral("value")).toInt();
                             while (tree->topLevelItemCount() < rows.size())
@@ -4535,6 +4571,10 @@ void Ui::Private::applyView()
                                 } else {
                                     twItem->setFlags(twItem->flags() & ~Qt::ItemIsUserCheckable);
                                 }
+                                if (draggable)
+                                    twItem->setFlags((twItem->flags() | Qt::ItemIsDragEnabled) & ~Qt::ItemIsDropEnabled);
+                                else
+                                    twItem->setFlags(twItem->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
                                 twItem->setHidden(r.hiddenByAncestor);
                                 if (r.index == curRow && !r.hiddenByAncestor && tree->currentItem() != twItem)
                                     tree->setCurrentItem(twItem);
