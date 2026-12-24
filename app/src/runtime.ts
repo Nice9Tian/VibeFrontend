@@ -10,10 +10,12 @@ import {
   dockRestore,
   dockSplit,
   dockTabify,
+  dockWindowFrame,
   isDockArea,
   normalizeDockLayout,
   type DockArea,
   type DockFloatRect,
+  type DockFrame,
   type DockLayoutSpec,
   type DockSplitOrientation,
   dockFindLocation,
@@ -446,23 +448,41 @@ export class Runtime {
     this.notifyChanged();
   }
 
-  dockResizeArea(area: DockArea, size: number, winId = this.project.scene.root): void {
-    const cur = this.getDockLayout(winId);
-    const next = dockResizeArea(cur, this.project.scene, this.project.scene.nodes[winId], area, size);
+  /**
+   * 分隔条按画出来的大小拖：size 是想要画出来的大小。
+   * windowSize：窗口这时按别的大小排版（编辑器预览里拖过电脑里窗口的大小），不给就是设计的尺寸；
+   * from：一次拖动开始时的排列，从它算起（不给就从现在的排列算）。
+   */
+  dockResizeArea(area: DockArea, size: number, winId = this.project.scene.root, windowSize?: { width: number; height: number }, from?: DockLayoutSpec): void {
+    const cur = from ?? this.getDockLayout(winId);
+    const winNode = this.project.scene.nodes[winId];
+    const next = dockResizeArea(cur, this.project.scene, winNode, area, size, this.dockFrame(winNode, windowSize));
     this.dockLayouts.set(winId, next);
     this.releaseDockedPointerStates();
     this.hooks.onLog({ title: `停靠区 ${area}`, lines: [`调整尺寸为 ${next.areas[area].size}px`] });
     this.notifyChanged();
   }
 
-  /** windowSize：窗口这时按别的大小排版（编辑器预览里拖过电脑里窗口的大小），分栏按它算；不给就是设计的尺寸 */
-  dockResizeSplit(area: DockArea, groupIndex: number, size: number, winId = this.project.scene.root, windowSize?: { width: number; height: number }): void {
-    const cur = this.getDockLayout(winId);
-    const next = dockResizeSplit(cur, this.project.scene, this.project.scene.nodes[winId], area, groupIndex, size, windowSize);
+  dockResizeSplit(
+    area: DockArea,
+    groupIndex: number,
+    size: number,
+    winId = this.project.scene.root,
+    windowSize?: { width: number; height: number },
+    from?: DockLayoutSpec,
+  ): void {
+    const cur = from ?? this.getDockLayout(winId);
+    const winNode = this.project.scene.nodes[winId];
+    const next = dockResizeSplit(cur, this.project.scene, winNode, area, groupIndex, size, this.dockFrame(winNode, windowSize));
     this.dockLayouts.set(winId, next);
     this.releaseDockedPointerStates();
     this.hooks.onLog({ title: `停靠区 ${area}`, lines: [`调整并排组 #${groupIndex} 尺寸为 ${Math.round(size)}px`] });
     this.notifyChanged();
+  }
+
+  /** 窗口这时怎么排：按 windowSize（不给就是设计的尺寸）和现在开着哪些面板 */
+  private dockFrame(winNode: SceneNode | undefined, windowSize?: { width: number; height: number }): DockFrame {
+    return dockWindowFrame(this.project.scene, winNode, windowSize, (id) => this.view(id).visible);
   }
 
   /** 当停靠面板显隐变化后，若某个页签组的当前 active 面板已隐藏，则自动切换到同组内仍可见的页签。 */

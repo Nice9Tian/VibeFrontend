@@ -29,7 +29,7 @@ import {
   resolvePreviewChoice,
   viewFit,
 } from "../src/devices.ts";
-import { computeDockWindowLayout, dockResizeSplit, type DockLayoutSpec } from "../src/dock.ts";
+import { computeDockWindowLayout, dockResizeSplit, dockWindowFrame, type DockLayoutSpec } from "../src/dock.ts";
 import type { Scene } from "../src/model.ts";
 
 let passed = 0;
@@ -576,7 +576,7 @@ async function dockTests(): Promise<void> {
     const drawnA = (spec: DockLayoutSpec, h: number) => computeDockWindowLayout(scene, "win", win, 1280, 0, h, true, () => true, spec).dockBoxes.get("a")!.height;
     for (const height of [500, 1000]) {
       const before = drawnA(layout, height);
-      const resized = dockResizeSplit(layout, scene, win, "left", 0, before + 30, { width: 1280, height });
+      const resized = dockResizeSplit(layout, scene, win, "left", 0, before + 30, dockWindowFrame(scene, win, { width: 1280, height }));
       const after = drawnA(resized, height);
       assert.ok(Math.abs(after - (before + 30)) <= 1, `窗口高 ${height}：分隔条往下拖 30，上面一格从 ${before} 变成 ${after}`);
     }

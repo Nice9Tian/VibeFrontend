@@ -4,6 +4,7 @@ import "./test-env.ts";
 //    PDF 全部页面竖着排开、滚轮上下滚、页码跟着滚、◀ ▶ 是滚动；
 //    设备选择存进 .designer/preview.json，刷新后还在；切回编辑时编辑的视角原样回来。
 // 2) 编辑器的预览，界面设计：默认是电脑，软件的窗口在桌面中间，标题栏、任务栏、缩略图、最小化和还原、最大化；窗口里的控件照样能点。
+//    窗口拖窄后（工具栏折行变高、停靠区放不下被削窄）拖停靠区的分隔条：跟着鼠标走，拖不动时不改，窗口拉回原宽后的尺寸合拖的意思。
 // 3) 播放页（平面设计的独立预览 player.html）：同样的书、电脑、手机、原样和翻页，页面不重画；选择和编辑器共用 .designer/preview.json。
 // 4) 导出的网页：默认是书，换设备记在网址和浏览器里；只从导出的文件夹里取东西；?print=1 照旧按纸排。
 // 5) 界面设计的独立预览窗口（?preview=1）：默认是电脑，设备按窗口缩放；能换手机、原样。
@@ -63,6 +64,8 @@ interface EditorOptions {
   width?: number;
   height?: number;
   ready?: (cdp: Cdp) => Promise<void>;
+  /** 打开之前改一改复制出来的项目（dir 是复制出来的设计项目文件夹） */
+  prepare?: (dir: string) => void;
 }
 
 interface EditorContext {
@@ -78,6 +81,7 @@ async function withEditor(example: string, fn: (ctx: EditorContext) => Promise<v
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vf-preview-"));
   const dir = path.join(tmp, "design");
   fs.cpSync(path.resolve(appRoot, `../examples/${example}/design`), dir, { recursive: true });
+  options.prepare?.(dir);
   process.env.VF_PROJECT = dir;
   const { createServer } = await import("vite");
   const port = await freePort();
@@ -722,6 +726,208 @@ async function uiTests(): Promise<void> {
   });
 }
 
+// ---------- 电脑预览里拖窄窗口以后拖停靠区的分隔条 ----------
+
+/** 把复制出来的 AnimeAn 设计项目的左停靠区换成两块（图层、属性），右停靠区空着 */
+function leftTwoPanels(orientation: "vertical" | "horizontal", sizes?: [number, number]) {
+  return (dir: string) => {
+    const file = path.join(dir, "ui", "scene.json");
+    const scene = JSON.parse(fs.readFileSync(file, "utf8"));
+    const areas = scene.nodes[scene.root].dockLayout.areas;
+    const group = (id: string, i: number) => ({ tabs: [id], active: id, ...(sizes ? { size: sizes[i] } : {}) });
+    areas.left = { size: 236, splitOrientation: orientation, groups: [group("layersDock", 0), group("inspectorDock", 1)] };
+    areas.right = { groups: [] };
+    fs.writeFileSync(file, JSON.stringify(scene, null, 2));
+  };
+}
+
+/** 窗口里一个控件（或分隔条）在桌面里的位置和大小 */
+const windowBox = (cdp: Cdp, selector: string) =>
+  cdp.evaluate<{ x: number; y: number; w: number; h: number } | null>(`(() => {
+    const el = ${stageQuery(selector)};
+    return el ? { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight } : null;
+  })()`);
+
+/** 用真的鼠标拖窗口里的一个元素（分隔条），dx、dy 是桌面像素 */
+function dragInWindow(cdp: Cdp, selector: string, dx: number, dy: number): Promise<void> {
+  return dragInWindowAlong(cdp, selector, [[dx, dy]]);
+}
+
+/** 按住拖着依次经过 points（相对按下处的桌面像素），在最后一个点松手 */
+async function dragInWindowAlong(cdp: Cdp, selector: string, points: Array<[number, number]>): Promise<void> {
+  const p = await cdp.evaluate<{ x: number; y: number; k: number } | null>(`(() => {
+    const iframe = document.getElementById("stage-iframe");
+    const doc = iframe.contentDocument;
+    const f = iframe.getBoundingClientRect();
+    const zoom = f.width / iframe.offsetWidth;
+    const desk = doc.querySelector(".vf-dev-desktop");
+    const k = zoom * (desk.getBoundingClientRect().width / desk.offsetWidth);
+    const el = doc.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: f.left + (r.left + r.width / 2) * zoom, y: f.top + (r.top + r.height / 2) * zoom, k };
+  })()`);
+  assert.ok(p, `窗口里没有 ${selector}`);
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
+  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: "left", buttons: 1, clickCount: 1 });
+  const steps = 8;
+  let [fromX, fromY] = [0, 0];
+  for (const [dx, dy] of points) {
+    for (let i = 1; i <= steps; i++) {
+      const x = p.x + (fromX + ((dx - fromX) * i) / steps) * p.k;
+      const y = p.y + (fromY + ((dy - fromY) * i) / steps) * p.k;
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+      await wait(30);
+    }
+    [fromX, fromY] = [dx, dy];
+  }
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x + fromX * p.k, y: p.y + fromY * p.k, button: "left", buttons: 0, clickCount: 1 });
+  await wait(300);
+}
+
+const SPLIT_LEFT = '.dock-splitter[data-splitter-kind="split"][data-splitter-area="left"]';
+const AREA_TOP = '.dock-splitter[data-splitter-kind="area"][data-splitter-area="top"]';
+const dockSel = (id: string) => `[data-vf-id="${id}"]`;
+
+/** 存下来的排列里左停靠区各组的尺寸、顶部停靠区的厚度（等编辑器存完） */
+async function savedDocks(dir: string, ok: (saved: { left: number[]; top: number }) => boolean = () => true): Promise<{ left: number[]; top: number }> {
+  const read = async () => {
+    const scene = JSON.parse(fs.readFileSync(path.join(dir, "ui", "scene.json"), "utf8"));
+    const areas = scene.nodes[scene.root].dockLayout.areas;
+    return { left: areas.left.groups.map((g: { size?: number }) => g.size ?? 0), top: areas.top.size };
+  };
+  return waitFor(read, ok);
+}
+
+async function dockSplitterTests(): Promise<void> {
+  // 每一项先回编辑再进预览：窗口回到设计的 1280×800，前一项拖过的窗口大小不留着（停靠排列是存下来的，接着用）
+  const freshPreview = async (cdp: Cdp) => {
+    await cdp.evaluate(`document.getElementById("mode-edit").click()`);
+    await wait(500);
+    await cdp.evaluate(`document.getElementById("mode-preview").click()`);
+    await wait(900);
+  };
+  /** 等一会儿看存下来的排列会不会变：变了返回变了的，没变返回原来的 */
+  const savedAfterDrag = (dir: string, before: { left: number[]; top: number }) =>
+    savedDocks(dir, (s) => JSON.stringify(s) !== JSON.stringify(before));
+
+  await withEditor(
+    "animean",
+    async ({ cdp, dir }) => {
+      const heights = async () => [(await windowBox(cdp, dockSel("layersDock")))!.h, (await windowBox(cdp, dockSel("inspectorDock")))!.h];
+      const toolsHeight = async () => (await windowBox(cdp, dockSel("toolsDock")))!.h;
+
+      await test("电脑预览（窗口没拖过）：左停靠区上下叠放的两块，分隔条往下拖 60，上面一块高 60、下面一块矮 60", async () => {
+        await freshPreview(cdp);
+        const [a0, b0] = await heights();
+        await dragInWindow(cdp, SPLIT_LEFT, 0, 60);
+        const [a1, b1] = await heights();
+        assert.ok(near(a1 - a0, 60) && near(b0 - b1, 60), `上面 ${a0} → ${a1}，下面 ${b0} → ${b1}`);
+      });
+
+      await test("电脑预览把窗口拖窄、工具栏折成几行变高以后：上下叠放的分隔条往下拖 60，上面一块也高 60（以前只走一部分）；窗口拉回原宽，两块的比例和拖完时一样", async () => {
+        await freshPreview(cdp);
+        const tools0 = await toolsHeight();
+        await dragWindowHandle(cdp, true, "se", -620, 0);
+        const tools1 = await toolsHeight();
+        assert.ok(tools1 > tools0 + 30, `窗口拖窄后工具栏折行变高：${tools0} → ${tools1}`);
+        const [a0, b0] = await heights();
+        await dragInWindow(cdp, SPLIT_LEFT, 0, 60);
+        const [a1, b1] = await heights();
+        assert.ok(near(a1 - a0, 60) && near(b0 - b1, 60), `上面 ${a0} → ${a1}，下面 ${b0} → ${b1}`);
+        const share = a1 / (a1 + b1);
+        const saved = await savedDocks(dir, (s) => Math.abs(s.left[0] / (s.left[0] + s.left[1]) - share) < 0.01);
+        assert.ok(Math.abs(saved.left[0] / (saved.left[0] + saved.left[1]) - share) < 0.01, `存下来的 ${saved.left} 和画出来的 ${a1} / ${b1} 比例一样`);
+        await dragWindowHandle(cdp, true, "se", 620, 0);
+        assert.equal(await toolsHeight(), tools0, "窗口拉回原宽，工具栏回到原来的高度");
+        const [a2, b2] = await heights();
+        assert.ok(Math.abs(a2 / (a2 + b2) - share) < 0.01, `窗口拉回原宽：${a2} / ${b2}，拖完时 ${a1} / ${b1}`);
+      });
+
+      await test("电脑预览把窗口拖窄、工具栏变高以后：顶部停靠区的分隔条往上拖（已经是折行后最矮的高度）不动，存下来的高度也不变（以前一碰就变成折行后的高度，窗口拉回原宽后工具栏变高了）", async () => {
+        await freshPreview(cdp);
+        const saved0 = await savedDocks(dir);
+        const tools0 = await toolsHeight();
+        assert.equal(tools0, saved0.top, "窗口没拖过时工具栏按存下来的高度画");
+        await dragWindowHandle(cdp, true, "se", -620, 0);
+        const tools1 = await toolsHeight();
+        assert.ok(tools1 > tools0 + 30, `工具栏折行变高：${tools0} → ${tools1}`);
+        await dragInWindow(cdp, AREA_TOP, 0, -20);
+        assert.equal(await toolsHeight(), tools1, "工具栏放不下更矮，不动");
+        assert.deepEqual(await savedAfterDrag(dir, saved0), saved0, "存下来的排列没变");
+        await dragWindowHandle(cdp, true, "se", 620, 0);
+        assert.equal(await toolsHeight(), tools0, "窗口拉回原宽，工具栏还是原来的高度");
+      });
+    },
+    { prepare: leftTwoPanels("vertical") },
+  );
+
+  await withEditor(
+    "animean",
+    async ({ cdp, dir }) => {
+      const widths = async () => [(await windowBox(cdp, dockSel("layersDock")))!.w, (await windowBox(cdp, dockSel("inspectorDock")))!.w];
+
+      await test("电脑预览把窗口拖得很窄、左停靠区左右并排的两块被削窄（右边一块已经是最窄的 60）：分隔条往右拖 60 走不动，存下来的尺寸也不变；窗口拉回原宽还是 220 / 220（以前变成 180 / 260）", async () => {
+        await freshPreview(cdp);
+        const saved0 = await savedDocks(dir);
+        assert.deepEqual([saved0.left, await widths()], [[220, 220], [220, 220]], "左停靠区两块左右并排，各 220");
+        await dragWindowHandle(cdp, true, "se", -980, 0);
+        const [a0, b0] = await widths();
+        assert.ok(a0 < 220 && b0 === 60, `窗口拖窄后被削窄：${a0} / ${b0}`);
+        await dragInWindow(cdp, SPLIT_LEFT, 60, 0);
+        assert.deepEqual(await widths(), [a0, b0], "右边一块已经最窄，分隔条往右走不动");
+        assert.deepEqual(await savedAfterDrag(dir, saved0), saved0, "存下来的尺寸不变");
+        await dragWindowHandle(cdp, true, "se", 980, 0);
+        assert.deepEqual(await widths(), [220, 220], "窗口拉回原宽还是 220 / 220");
+      });
+
+      await test("电脑预览把窗口拖得很窄、左右并排的两块被削窄：一次拖动里往左拖 60 又拖回原处松手，什么都不改（一次拖动从按下时的排列算起）", async () => {
+        await freshPreview(cdp);
+        const saved0 = await savedDocks(dir);
+        await dragWindowHandle(cdp, true, "se", -980, 0);
+        const [a0, b0] = await widths();
+        assert.ok(b0 === 60, `窗口拖窄后被削窄：${a0} / ${b0}`);
+        await dragInWindowAlong(cdp, SPLIT_LEFT, [[-60, 0], [0, 0]]);
+        assert.deepEqual(await widths(), [a0, b0], "回到原处");
+        assert.deepEqual(await savedAfterDrag(dir, saved0), saved0, "存下来的尺寸不变");
+      });
+
+      await test("电脑预览把窗口拖得很窄、左右并排的两块被削窄：分隔条往左拖 60，跟着鼠标走；窗口拉回原宽，右边一块宽了拖的距离，左边一块是拖完时看到的宽度", async () => {
+        await freshPreview(cdp);
+        const [sa, sb] = await widths();
+        await dragWindowHandle(cdp, true, "se", -980, 0);
+        const [a0, b0] = await widths();
+        assert.ok(a0 < sa && b0 === 60, `窗口拖窄后被削窄：${a0} / ${b0}`);
+        await dragInWindow(cdp, SPLIT_LEFT, -60, 0);
+        const [a1, b1] = await widths();
+        assert.ok(near(a0 - a1, 60) && near(b1 - b0, 60), `左边 ${a0} → ${a1}，右边 ${b0} → ${b1}`);
+        const want = [a1, sb + (b1 - b0)];
+        assert.deepEqual((await savedDocks(dir, (s) => JSON.stringify(s.left) === JSON.stringify(want))).left, want, "存下来的：左边是看到的宽度，右边加上拖的距离");
+        await dragWindowHandle(cdp, true, "se", 980, 0);
+        assert.deepEqual(await widths(), want, "窗口拉回原宽");
+      });
+
+      await test("电脑预览把窗口拖窄、右边一块被削掉一部分：分隔条往右拖 40，跟着鼠标走；窗口拉回原宽，左边宽 40、右边窄 40", async () => {
+        await freshPreview(cdp);
+        const [a0, b0] = await widths();
+        const hostWidth = (await windowBox(cdp, ".vf-dev-screen-slot > div"))!.w;
+        // 窗口窄到左停靠区放不下、右边一块削掉 100（中央区至少留 120）
+        const dx = a0 + b0 + 120 - 100 - hostWidth;
+        await dragWindowHandle(cdp, true, "se", dx, 0);
+        const [an, bn] = await widths();
+        assert.ok(an === a0 && bn > 60 + 40 && bn < b0, `只削了右边一块：${an} / ${bn}`);
+        await dragInWindow(cdp, SPLIT_LEFT, 40, 0);
+        const [a1, b1] = await widths();
+        assert.ok(near(a1 - an, 40) && near(bn - b1, 40), `左边 ${an} → ${a1}，右边 ${bn} → ${b1}`);
+        await dragWindowHandle(cdp, true, "se", -dx, 0);
+        const [a2, b2] = await widths();
+        assert.ok(a2 === a1 && a2 + b2 === a0 + b0, `窗口拉回原宽：${a0} / ${b0} → ${a2} / ${b2}`);
+      });
+    },
+    { prepare: leftTwoPanels("horizontal", [220, 220]) },
+  );
+}
+
 // ---------- 播放页：平面设计的独立预览和导出的网页 ----------
 
 const playerBar = (cdp: Cdp) =>
@@ -1268,6 +1474,7 @@ async function standaloneUiTests(): Promise<void> {
 async function main(): Promise<void> {
   await graphicTests();
   await uiTests();
+  await dockSplitterTests();
   await playerTests();
   await exportedWebTests();
   await standaloneUiTests();
