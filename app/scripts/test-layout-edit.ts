@@ -1822,6 +1822,297 @@ test("Headless Chrome 真实鼠标拖拽与面板操作：从空项目搭出图�
   }
 });
 
+test("Headless Chrome 编辑器图层面板 (#layers) 拖放重排、换父容器、锁定/非法目标反馈与撤销/重做", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vf-layers-dnd-"));
+  fs.mkdirSync(path.join(tmpDir, "ui"), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, "logic"), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, "docs"), { recursive: true });
+
+  fs.writeFileSync(path.join(tmpDir, "project.json"), JSON.stringify({ name: "图层拖放验收", pageDoc: "docs/窗口.md" }, null, 2) + "\n");
+  fs.writeFileSync(path.join(tmpDir, "docs", "窗口.md"), "# 图层拖放验收\n");
+  fs.writeFileSync(path.join(tmpDir, "logic", "app.logic.yaml"), "state: {}\nconditions: {}\nevents: {}\nobjects: {}\n");
+  fs.writeFileSync(
+    path.join(tmpDir, "ui", "scene.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        root: "window",
+        nodes: {
+          window: {
+            type: "Window",
+            width: 800,
+            height: 600,
+            title: "图层拖放测试",
+            children: ["boxA", "boxB", "lockedBox"],
+          },
+          boxA: {
+            type: "VBox",
+            x: 20,
+            y: 20,
+            width: 240,
+            height: 220,
+            layout: { kind: "vbox", padding: 8, gap: 6 },
+            children: ["btn1", "btn2", "btn3"],
+          },
+          btn1: { type: "Button", width: 100, height: 30, props: { text: "按钮1" } },
+          btn2: { type: "Button", width: 100, height: 30, props: { text: "按钮2" } },
+          btn3: { type: "Button", width: 100, height: 30, props: { text: "按钮3" } },
+          boxB: {
+            type: "VBox",
+            x: 280,
+            y: 20,
+            width: 240,
+            height: 220,
+            layout: { kind: "vbox", padding: 8, gap: 6 },
+            children: ["lbl1", "lbl2"],
+          },
+          lbl1: { type: "Label", width: 120, height: 24, props: { text: "标签1" } },
+          lbl2: { type: "Label", width: 120, height: 24, props: { text: "标签2" } },
+          lockedBox: {
+            type: "Container",
+            x: 540,
+            y: 20,
+            width: 200,
+            height: 180,
+            locked: true,
+            children: ["lockedChild"],
+          },
+          lockedChild: { type: "Button", x: 10, y: 10, width: 90, height: 28, props: { text: "已锁" } },
+        },
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+
+  const prevEnv = process.env.VF_PROJECT;
+  process.env.VF_PROJECT = tmpDir;
+  const vitePort = await getFreePort();
+  const cdpPort = await getFreePort();
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    root: path.join(repoRoot, "app"),
+    configFile: path.join(repoRoot, "app", "vite.config.ts"),
+    server: { port: vitePort, strictPort: true, host: "127.0.0.1" },
+    logLevel: "silent",
+  });
+  await server.listen();
+
+  let browser: HeadlessBrowser | null = null;
+  let cdp: CdpSession | null = null;
+
+  try {
+    browser = launchHeadlessBrowser(`http://127.0.0.1:${vitePort}/`, ["--window-size=1600,1000", `--remote-debugging-port=${cdpPort}`]);
+    let wsUrl = "";
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        if (res.ok) {
+          const targets = (await res.json()) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
+          const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+          if (page?.webSocketDebuggerUrl) {
+            wsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
+        }
+      } catch {
+        // wait
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(wsUrl, "应当成功连接 Headless Chrome CDP");
+    cdp = await CdpSession.connect(wsUrl);
+    await cdp.waitForSelector('#layers .layer[data-id="btn1"]');
+
+    const sceneFile = path.join(tmpDir, "ui", "scene.json");
+    const readScene = () => JSON.parse(fs.readFileSync(sceneFile, "utf8")) as Scene;
+    const waitForScene = async (checkFn: (s: Scene) => boolean, desc: string) => {
+      const end = Date.now() + 5000;
+      while (Date.now() < end) {
+        if (checkFn(readScene())) return;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.ok(checkFn(readScene()), desc);
+    };
+    const stageChildIds = (containerId: string) =>
+      cdp!.eval<string[]>(`(() => {
+        const doc = document.getElementById("stage-iframe")?.contentDocument;
+        const host = doc?.querySelector('.vf-node[data-vf-id="${containerId}"]');
+        if (!host) return [];
+        return [...host.children].filter((el) => el.classList.contains("vf-node")).map((el) => el.dataset.vfId ?? "");
+      })()`);
+    const layerIds = () =>
+      cdp!.eval<string[]>(`[...document.querySelectorAll("#layers .layer[data-id]")].map((r) => r.dataset.id)`);
+
+    const dragLayerRow = (fromId: string, toId: string, ratio: number) =>
+      cdp!.eval<{
+        hasDropInto: boolean;
+        hasDropLine: boolean;
+        hasDropInvalid: boolean;
+        hintText: string;
+        toastAfterDrop: string;
+      }>(`(() => {
+        const layers = document.getElementById("layers");
+        const src = layers.querySelector('.layer[data-id="${fromId}"]');
+        const dst = layers.querySelector('.layer[data-id="${toId}"]');
+        if (!src || !dst) throw new Error("Missing row: ${fromId} -> ${toId}");
+        const srcR = src.getBoundingClientRect();
+        const dstR = dst.getBoundingClientRect();
+        const clientX = Math.round(dstR.left + dstR.width / 2);
+        const clientY = dstR.top + dstR.height * ${ratio};
+        const dt = new DataTransfer();
+        const toastEl = document.getElementById("toast");
+        if (toastEl) toastEl.textContent = "";
+        src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY: Math.round(srcR.top + srcR.height / 2) }));
+        layers.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+        layers.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+        const hasDropInto = dst.classList.contains("drop-into");
+        const hasDropLine = Boolean(layers.querySelector(".layer-drop-line"));
+        const hasDropInvalid = dst.classList.contains("drop-invalid");
+        const hintText = layers.querySelector(".layer-drop-hint")?.textContent ?? "";
+        layers.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+        src.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+        return {
+          hasDropInto,
+          hasDropLine,
+          hasDropInvalid,
+          hintText,
+          toastAfterDrop: toastEl?.textContent ?? "",
+        };
+      })()`);
+
+    // 1) 锁定保护：lockedBox、lockedChild 和画板根 window 均不可拖动（draggable=false），未锁定控件可拖动
+    const draggability = await cdp.eval<Record<string, boolean>>(`(() => {
+      const ids = ["window", "boxA", "btn1", "lockedBox", "lockedChild"];
+      const out = {};
+      for (const id of ids) {
+        out[id] = Boolean(document.querySelector('#layers .layer[data-id="' + id + '"]')?.draggable);
+      }
+      return out;
+    })()`);
+    assert.deepEqual(draggability, { window: false, boxA: true, btn1: true, lockedBox: false, lockedChild: false });
+
+    // 2) 同容器逆序重排：boxA.children=["btn1","btn2","btn3"]（图层中从上到下为 btn3, btn2, btn1）
+    // 把最下面的 btn1 拖到最上面 btn3 的上半部（ratio=0.1）-> btn1 来到 children 末尾且在 #layers 与 #stage-iframe 视觉最前
+    const sameTop = await dragLayerRow("btn1", "btn3", 0.1);
+    assert.equal(sameTop.hasDropLine, true, "同容器重排 dragover 应显示插入线 .layer-drop-line");
+    await waitForScene((s) => JSON.stringify(s.nodes.boxA.children) === JSON.stringify(["btn2", "btn3", "btn1"]), "btn1 应移到 boxA.children 末尾");
+    assert.deepEqual(await stageChildIds("boxA"), ["btn2", "btn3", "btn1"], "#stage-iframe 中 boxA 的 DOM 顺序应同步更新");
+    const idsAfterTop = await layerIds();
+    assert.ok(idsAfterTop.indexOf("btn1") < idsAfterTop.indexOf("btn3"), "#layers 中 btn1 应排在 btn3 上方");
+
+    // 把最上面的 btn1 拖到最下面 btn2 的下半部（ratio=0.9）-> btn1 回到 index 0
+    const sameBottom = await dragLayerRow("btn1", "btn2", 0.9);
+    assert.equal(sameBottom.hasDropLine, true);
+    await waitForScene((s) => JSON.stringify(s.nodes.boxA.children) === JSON.stringify(["btn1", "btn2", "btn3"]), "btn1 应回到 boxA.children[0]");
+    assert.deepEqual(await stageChildIds("boxA"), ["btn1", "btn2", "btn3"]);
+
+    // 3) 跨容器换父容器（拖入目标容器中间区域 .layer.drop-into）：btn2 拖入 boxB 中间 50%
+    const intoBoxB = await dragLayerRow("btn2", "boxB", 0.5);
+    assert.equal(intoBoxB.hasDropInto, true, "拖入容器中间区域应高亮 .layer.drop-into");
+    await waitForScene(
+      (s) =>
+        JSON.stringify(s.nodes.boxA.children) === JSON.stringify(["btn1", "btn3"]) &&
+        JSON.stringify(s.nodes.boxB.children) === JSON.stringify(["lbl1", "lbl2", "btn2"]),
+      "btn2 应跨容器移入 boxB 末尾（视觉顶部）",
+    );
+    assert.deepEqual(await stageChildIds("boxA"), ["btn1", "btn3"]);
+    assert.deepEqual(await stageChildIds("boxB"), ["lbl1", "lbl2", "btn2"]);
+
+    // 4) 跨容器拖到目标容器子控件之间：btn3 拖到 boxB 内 lbl1 上方（ratio=0.1 -> index 1，位于 lbl1 与 lbl2 之间）
+    const betweenB = await dragLayerRow("btn3", "lbl1", 0.1);
+    assert.equal(betweenB.hasDropLine, true);
+    await waitForScene(
+      (s) =>
+        JSON.stringify(s.nodes.boxA.children) === JSON.stringify(["btn1"]) &&
+        JSON.stringify(s.nodes.boxB.children) === JSON.stringify(["lbl1", "btn3", "lbl2", "btn2"]),
+      "btn3 应插入到 boxB 的 lbl1 与 lbl2 之间",
+    );
+    assert.deepEqual(await stageChildIds("boxB"), ["lbl1", "btn3", "lbl2", "btn2"]);
+
+    // 5) 非法落点视觉反馈 + 零改动：
+    // 5a) 拖入非容器叶节点中间 50%
+    const sceneBeforeInvalid = fs.readFileSync(sceneFile, "utf8");
+    const invalidLeaf = await dragLayerRow("btn1", "lbl1", 0.5);
+    assert.equal(invalidLeaf.hasDropInvalid, true, "非容器叶节点中间区应显示 .layer.drop-invalid");
+    assert.match(invalidLeaf.hintText, /不是容器/);
+    assert.match(invalidLeaf.toastAfterDrop, /不是容器/);
+    assert.equal(fs.readFileSync(sceneFile, "utf8"), sceneBeforeInvalid, "拖到非容器上不得修改 scene.json");
+
+    // 5b) 拖入已锁定容器
+    const invalidLocked = await dragLayerRow("btn1", "lockedBox", 0.5);
+    assert.equal(invalidLocked.hasDropInvalid, true, "已锁定容器应显示 .layer.drop-invalid");
+    assert.match(invalidLocked.hintText, /已锁定/);
+    assert.equal(fs.readFileSync(sceneFile, "utf8"), sceneBeforeInvalid, "拖到已锁定容器不得修改 scene.json");
+
+    // 5c) 拖入自身后代（把 boxA 拖入其子节点 btn1 上方/中间）
+    const invalidDesc = await dragLayerRow("boxA", "btn1", 0.5);
+    assert.equal(invalidDesc.hasDropInvalid, true, "拖入自身子控件应显示 .layer.drop-invalid");
+    assert.match(invalidDesc.hintText, /自身/);
+    assert.equal(fs.readFileSync(sceneFile, "utf8"), sceneBeforeInvalid, "拖入自身子控件不得修改 scene.json");
+
+    // 6) Ctrl+Z / Ctrl+Y 撤销与重做：验证 scene.json 与 #layers + #stage-iframe DOM 同步回退和重放
+    const waitForDomAndScene = async (
+      wantA: string[],
+      wantB: string[],
+      desc: string,
+    ) => {
+      const end = Date.now() + 5000;
+      while (Date.now() < end) {
+        const s = readScene();
+        const diskOk =
+          JSON.stringify(s.nodes.boxA.children) === JSON.stringify(wantA) &&
+          JSON.stringify(s.nodes.boxB.children) === JSON.stringify(wantB);
+        if (diskOk) {
+          const domA = await stageChildIds("boxA");
+          const domB = await stageChildIds("boxB");
+          const layers = await layerIds();
+          const aStart = layers.indexOf("boxA");
+          const bStart = layers.indexOf("boxB");
+          const layersA = aStart >= 0 ? layers.slice(aStart + 1, aStart + 1 + wantA.length) : [];
+          const layersB = bStart >= 0 ? layers.slice(bStart + 1, bStart + 1 + wantB.length) : [];
+          const domOk =
+            JSON.stringify(domA) === JSON.stringify(wantA) &&
+            JSON.stringify(domB) === JSON.stringify(wantB) &&
+            JSON.stringify(layersA) === JSON.stringify([...wantA].reverse()) &&
+            JSON.stringify(layersB) === JSON.stringify([...wantB].reverse());
+          if (domOk) return;
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const s = readScene();
+      assert.deepEqual(s.nodes.boxA.children, wantA, `${desc}（scene.json boxA）`);
+      assert.deepEqual(s.nodes.boxB.children, wantB, `${desc}（scene.json boxB）`);
+      assert.deepEqual(await stageChildIds("boxA"), wantA, `${desc}（#stage-iframe boxA）`);
+      assert.deepEqual(await stageChildIds("boxB"), wantB, `${desc}（#stage-iframe boxB）`);
+    };
+    const sendCtrlKey = async (key: string, code: string, vk: number) => {
+      await cdp!.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, modifiers: 2 });
+      await cdp!.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk, modifiers: 2 });
+    };
+    await sendCtrlKey("z", "KeyZ", 90);
+    await waitForDomAndScene(["btn1", "btn3"], ["lbl1", "lbl2", "btn2"], "Ctrl+Z 应撤销 btn3 跨容器移动");
+
+    await sendCtrlKey("z", "KeyZ", 90);
+    await waitForDomAndScene(["btn1", "btn2", "btn3"], ["lbl1", "lbl2"], "第二次 Ctrl+Z 应撤销 btn2 跨容器移动");
+
+    await sendCtrlKey("y", "KeyY", 89);
+    await waitForDomAndScene(["btn1", "btn3"], ["lbl1", "lbl2", "btn2"], "Ctrl+Y 应重做 btn2 跨容器移动");
+  } finally {
+    cdp?.close();
+    await browser?.close();
+    await server.close();
+    if (prevEnv === undefined) delete process.env.VF_PROJECT;
+    else process.env.VF_PROJECT = prevEnv;
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error on Windows
+    }
+  }
+});
+
 for (const item of queue) {
   await item.fn();
   passed++;

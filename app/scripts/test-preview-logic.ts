@@ -1,5 +1,7 @@
 // 页面画布排布（boardlayout）、翻书分屏（bookview）与预览设备几何（devices）的纯函数测试；最后是桌面版独立预览窗口怎么开（模拟 Tauri 的窗口接口）。
 import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { boardGap, boardWorldBounds, boardWorldLayout, boardWorldOrigin } from "../src/boardlayout.ts";
 import { boardAnchor, bookViewIndexOfBoard, bookViewIndexOfPage, bookViews, deviceViews, playingViews, screenIndexForAnchor, sheetPiece } from "../src/bookview.ts";
 import {
@@ -30,7 +32,10 @@ import {
   viewFit,
 } from "../src/devices.ts";
 import { computeDockWindowLayout, dockResizeSplit, dockWindowFrame, type DockLayoutSpec } from "../src/dock.ts";
+import { loadProjectFiles } from "../src/loader.ts";
+import { nodeIO } from "./node-io.ts";
 import type { Scene } from "../src/model.ts";
+import { Runtime } from "../src/runtime.ts";
 
 let passed = 0;
 async function test(name: string, fn: () => void | Promise<void>): Promise<void> {
@@ -670,12 +675,137 @@ async function previewWindowTests(): Promise<void> {
   }
 }
 
+async function animeanLayerGroupTests(): Promise<void> {
+  const animeanDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../examples/animean/design");
+  const project = await loadProjectFiles(nodeIO(animeanDir), null);
+
+  type LayerItem = { id: string; name: string; depth: number; isGroup: boolean; collapsed: boolean };
+  const makeRuntime = () => {
+    const rt = new Runtime(project);
+    rt.start();
+    return rt;
+  };
+  const itemsOf = (rt: Runtime) =>
+    ((rt.getState("layers.items") as LayerItem[]) ?? []).map((it) => ({
+      id: it.id,
+      name: it.name,
+      depth: Number(it.depth ?? 0),
+      isGroup: Boolean(it.isGroup),
+      collapsed: Boolean(it.collapsed),
+    }));
+  const click = (rt: Runtime, id: string) => {
+    rt.dispatch(id, "mousedown");
+    rt.dispatch(id, "mouseup");
+    rt.dispatch(id, "click");
+    rt.dispatch(null, "window.click");
+  };
+
+  await test("AnimeAn 图层组（展开态）：拖动整组到末尾时子图层跟随移动并保留 depth=1；上下移按钮整体移动且最底层不再改动", () => {
+    const rt = makeRuntime();
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["grp_char", 0], ["lyr_line", 1], ["lyr_bg", 0]]);
+    rt.dispatch("layerList", "reorder", { from: 0, to: 2 });
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["lyr_bg", 0], ["grp_char", 0], ["lyr_line", 1]]);
+    assert.equal(rt.getState("layers.selectedIndex"), 1);
+
+    click(rt, "moveLayerDownBtn");
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["lyr_bg", 0], ["grp_char", 0], ["lyr_line", 1]]);
+    assert.equal(rt.getState("project.statusMessage"), "当前图层已在最底层");
+
+    click(rt, "moveLayerUpBtn");
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["grp_char", 0], ["lyr_line", 1], ["lyr_bg", 0]]);
+    assert.equal(rt.getState("layers.selectedIndex"), 0);
+    assert.equal(rt.getState("project.statusMessage"), "图层已上移");
+
+    click(rt, "moveLayerDownBtn");
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["lyr_bg", 0], ["grp_char", 0], ["lyr_line", 1]]);
+    assert.equal(rt.getState("layers.selectedIndex"), 1);
+    assert.equal(rt.getState("project.statusMessage"), "图层已下移");
+  });
+
+  await test("AnimeAn 图层组（折叠态）：拖放重排与上下移均带隐藏子图层整体移动，且拖到折叠组之后绝不进入其内部", () => {
+    const rt = makeRuntime();
+    rt.dispatch("layerList", "toggleCollapse", { index: 0, id: "grp_char", collapsed: true });
+    assert.equal(itemsOf(rt)[0].collapsed, true);
+
+    rt.dispatch("layerList", "reorder", { from: 0, to: 2 });
+    assert.deepEqual(
+      itemsOf(rt).map((it) => [it.id, it.depth, it.collapsed]),
+      [["lyr_bg", 0, false], ["grp_char", 0, true], ["lyr_line", 1, false]],
+    );
+    assert.equal(rt.getState("layers.selectedIndex"), 1);
+
+    // 拖到折叠组之后（包含直接传折叠组下标 to=1 的程序化调用）：吸附到折叠组末尾，保持 depth=0
+    rt.dispatch("layerList", "reorder", { from: 0, to: 1 });
+    assert.deepEqual(
+      itemsOf(rt).map((it) => [it.id, it.depth, it.collapsed]),
+      [["grp_char", 0, true], ["lyr_line", 1, false], ["lyr_bg", 0, false]],
+    );
+    assert.equal(rt.getState("layers.selectedIndex"), 2);
+
+    rt.dispatch("layerList", "change", 0);
+    click(rt, "moveLayerDownBtn");
+    assert.deepEqual(
+      itemsOf(rt).map((it) => [it.id, it.depth, it.collapsed]),
+      [["lyr_bg", 0, false], ["grp_char", 0, true], ["lyr_line", 1, false]],
+    );
+    assert.equal(rt.getState("layers.selectedIndex"), 1);
+    click(rt, "moveLayerUpBtn");
+    assert.deepEqual(
+      itemsOf(rt).map((it) => [it.id, it.depth, it.collapsed]),
+      [["grp_char", 0, true], ["lyr_line", 1, false], ["lyr_bg", 0, false]],
+    );
+    assert.equal(rt.getState("layers.selectedIndex"), 0);
+  });
+
+  await test("AnimeAn 图层 depth 规则：拖入展开组、组内重排、拖出到组上方与下方、上移/下移出组、防拖入自身子树", () => {
+    const rt = makeRuntime();
+    // 1) 把单层 lyr_bg(2) 拖入展开组 grp_char 下方（insertBefore=1 -> to=1）：depth 变为 1
+    rt.dispatch("layerList", "reorder", { from: 2, to: 1 });
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["grp_char", 0], ["lyr_bg", 1], ["lyr_line", 1]]);
+
+    // 2) 防拖入自身子树：grp_char(0) 有两个子层 [0, 3)，拖到 to=1 (insertBefore=2) 应被拒绝且不改 items
+    rt.dispatch("layerList", "reorder", { from: 0, to: 1 });
+    assert.equal(rt.getState("project.statusMessage"), "不能将图层组拖入自身的子图层中");
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["grp_char", 0], ["lyr_bg", 1], ["lyr_line", 1]]);
+
+    // 3) 组内重排：把 lyr_bg(1) 拖到 lyr_line(2) 之后（to=2 -> insertBefore=3）：仍在组内 depth=1
+    rt.dispatch("layerList", "reorder", { from: 1, to: 2 });
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["grp_char", 0], ["lyr_line", 1], ["lyr_bg", 1]]);
+
+    // 4) 把首子层 lyr_line(1) 拖到列表最顶（insertBefore=0 -> to=0）：出组 depth=0
+    rt.dispatch("layerList", "reorder", { from: 1, to: 0 });
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["lyr_line", 0], ["grp_char", 0], ["lyr_bg", 1]]);
+
+    // 5) 新增顶层图层 lyr_4 在末尾，把组内 lyr_bg(2) 拖到顶层图层 lyr_4(3) 之后：出组 depth=0
+    click(rt, "addLayerBtn");
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["lyr_line", 0], ["grp_char", 0], ["lyr_bg", 1], ["lyr_4", 0]]);
+    rt.dispatch("layerList", "reorder", { from: 2, to: 3 });
+    assert.deepEqual(itemsOf(rt).map((it) => [it.id, it.depth]), [["lyr_line", 0], ["grp_char", 0], ["lyr_4", 0], ["lyr_bg", 0]]);
+
+    // 6) moveUp 让首子层移出到组上方（depth 1→0）；moveDown 让末子层移出到组下方（depth 1→0）
+    const rt2 = makeRuntime();
+    rt2.dispatch("layerList", "change", 1);
+    click(rt2, "moveLayerUpBtn");
+    assert.deepEqual(itemsOf(rt2).map((it) => [it.id, it.depth]), [["lyr_line", 0], ["grp_char", 0], ["lyr_bg", 0]]);
+    assert.equal(rt2.getState("layers.selectedIndex"), 0);
+    assert.equal(rt2.getState("project.statusMessage"), "图层已上移");
+
+    const rt3 = makeRuntime();
+    rt3.dispatch("layerList", "change", 1);
+    click(rt3, "moveLayerDownBtn");
+    assert.deepEqual(itemsOf(rt3).map((it) => [it.id, it.depth]), [["grp_char", 0], ["lyr_line", 0], ["lyr_bg", 0]]);
+    assert.equal(rt3.getState("layers.selectedIndex"), 1);
+    assert.equal(rt3.getState("project.statusMessage"), "图层已下移");
+  });
+}
+
 async function main(): Promise<void> {
   await boardLayoutTests();
   await bookViewTests();
   await deviceTests();
   await dockTests();
   await pdfTests();
+  await animeanLayerGroupTests();
   await previewWindowTests();
   console.log(`\n全部 ${passed} 项画布排布与预览几何测试通过。`);
 }

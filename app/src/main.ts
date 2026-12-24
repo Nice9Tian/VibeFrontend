@@ -26,9 +26,11 @@ import {
   commitPaletteDropOnStage,
   hideLayoutDropIndicator,
   initLayoutEdit,
+  insertOrMoveNodeInLayout,
   placeNewNodeInScene,
   previewPaletteDropOnStage,
   renderLayoutEditPane,
+  reorderChildInLayout,
   tryDropFreeNodeIntoLayoutContainer,
   tryStartLayoutCanvasDrag,
 } from "./layoutedit";
@@ -50,6 +52,7 @@ import {
   allWindowIds,
   appendSection,
   boardOfNode,
+  canNodeHoldChildren,
   childrenOfNode,
   computeSceneLayout,
   CONTAINER_DECL,
@@ -6271,16 +6274,422 @@ function startPaletteDrag(down: PointerEvent, type: string): void {
 /** 图层里折叠起来的节点。 */
 const collapsedLayers = new Set<string>();
 
+type LayerDropTarget =
+  | {
+      kind: "into";
+      containerId: string;
+      insertIndex: number;
+      rowEl: HTMLElement;
+    }
+  | {
+      kind: "line";
+      containerId: string;
+      insertBefore: number;
+      isDock: boolean;
+      lineTop: number;
+      indentLeft: number;
+    }
+  | {
+      kind: "invalid";
+      reason: string;
+      rowEl: HTMLElement;
+      hintTop: number;
+    }
+  | { kind: "noop" };
+
+let layerDragId: string | null = null;
+let layerDropLine: HTMLElement | null = null;
+let layerDropHint: HTMLElement | null = null;
+let layerDropHighlightRow: HTMLElement | null = null;
+
+function isAncestorOf(ancestorId: string, descendantId: string): boolean {
+  for (let p = parentOf(descendantId); p; p = parentOf(p)) {
+    if (p === ancestorId) return true;
+  }
+  return false;
+}
+
+function clearLayerDropVisuals(): void {
+  layerDropLine?.remove();
+  layerDropLine = null;
+  layerDropHint?.remove();
+  layerDropHint = null;
+  if (layerDropHighlightRow) {
+    layerDropHighlightRow.classList.remove("drop-into", "drop-invalid");
+    layerDropHighlightRow = null;
+  }
+}
+
+function clearLayerDraggingClass(): void {
+  for (const el of $("layers").querySelectorAll<HTMLElement>(".layer.dragging")) {
+    el.classList.remove("dragging");
+  }
+}
+
+function resolveLayerDropTarget(dragId: string, clientY: number): LayerDropTarget {
+  const layersEl = $("layers");
+  const rows = [...layersEl.querySelectorAll<HTMLElement>(".layer[data-id]")];
+  if (rows.length === 0) return { kind: "noop" };
+  const box = layersEl.getBoundingClientRect();
+  const toContentY = (y: number) => y - box.top + layersEl.scrollTop;
+
+  let targetRow: HTMLElement | null = null;
+  let rel = 0.5;
+  const firstRect = rows[0].getBoundingClientRect();
+  const lastRect = rows[rows.length - 1].getBoundingClientRect();
+
+  if (clientY < firstRect.top) {
+    targetRow = rows[0];
+    rel = 0;
+  } else if (clientY > lastRect.bottom) {
+    // 列表下方空白区：落到最后一个已渲染画板/窗口根节点的视觉底部（children[0] 或 docks[0]）
+    const winIds = allWindowIds(project.scene, project.kind).filter((wid) => Boolean(node(wid)));
+    const lastWinId = winIds[winIds.length - 1];
+    const lastWin = lastWinId ? node(lastWinId) : undefined;
+    if (!lastWinId || !lastWin) return { kind: "noop" };
+    if (isNodeLocked(project.scene, lastWinId)) {
+      return {
+        kind: "invalid",
+        reason: "目标父容器已锁定",
+        rowEl: rows[rows.length - 1],
+        hintTop: toContentY(lastRect.bottom),
+      };
+    }
+    if (isPartitionedWindow(lastWin)) {
+      if (lastWin.docks?.includes(dragId)) {
+        return {
+          kind: "line",
+          containerId: lastWinId,
+          insertBefore: 0,
+          isDock: true,
+          lineTop: toContentY(lastRect.bottom + 1),
+          indentLeft: 20,
+        };
+      }
+      return {
+        kind: "invalid",
+        reason: "主窗口已启用分区，请拖入中央区域或停靠面板",
+        rowEl: rows[rows.length - 1],
+        hintTop: toContentY(lastRect.bottom),
+      };
+    }
+    return {
+      kind: "line",
+      containerId: lastWinId,
+      insertBefore: 0,
+      isDock: false,
+      lineTop: toContentY(lastRect.bottom + 1),
+      indentLeft: 20,
+    };
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i].getBoundingClientRect();
+      if (clientY >= r.top && clientY <= r.bottom) {
+        targetRow = rows[i];
+        rel = (clientY - r.top) / Math.max(1, r.height);
+        break;
+      }
+      if (i + 1 < rows.length) {
+        const nextR = rows[i + 1].getBoundingClientRect();
+        if (clientY > r.bottom && clientY < nextR.top) {
+          if (clientY - r.bottom <= nextR.top - clientY) {
+            targetRow = rows[i];
+            rel = 1;
+          } else {
+            targetRow = rows[i + 1];
+            rel = 0;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  if (!targetRow) return { kind: "noop" };
+  const targetId = targetRow.dataset.id ?? "";
+  const targetNode = node(targetId);
+  if (!targetId || !targetNode) return { kind: "noop" };
+  const r = targetRow.getBoundingClientRect();
+  const targetIsContainer = canNodeHoldChildren(project, targetNode);
+  const indentLeft = parseFloat(targetRow.style.paddingLeft || "6") || 6;
+
+  if (isBoardRoot(targetId)) {
+    if (isNodeLocked(project.scene, targetId)) {
+      return { kind: "invalid", reason: "目标容器已锁定", rowEl: targetRow, hintTop: toContentY(r.top + r.height / 2) };
+    }
+    if (isPartitionedWindow(targetNode)) {
+      return {
+        kind: "invalid",
+        reason: "主窗口已启用分区，请拖入中央区域或停靠面板",
+        rowEl: targetRow,
+        hintTop: toContentY(r.top + r.height / 2),
+      };
+    }
+    return {
+      kind: "into",
+      containerId: targetId,
+      insertIndex: targetNode.children?.length ?? 0,
+      rowEl: targetRow,
+    };
+  }
+
+  if (rel >= 0.25 && rel <= 0.75) {
+    if (targetId === dragId) return { kind: "noop" };
+    if (isAncestorOf(dragId, targetId)) {
+      return {
+        kind: "invalid",
+        reason: "不能将容器拖入自身的子控件中",
+        rowEl: targetRow,
+        hintTop: toContentY(r.top + r.height / 2),
+      };
+    }
+    if (isNodeLocked(project.scene, targetId)) {
+      return { kind: "invalid", reason: "目标容器已锁定", rowEl: targetRow, hintTop: toContentY(r.top + r.height / 2) };
+    }
+    if (!targetIsContainer) {
+      return {
+        kind: "invalid",
+        reason: "该控件不是容器，不能放入子控件",
+        rowEl: targetRow,
+        hintTop: toContentY(r.top + r.height / 2),
+      };
+    }
+    if (isPartitionedWindow(targetNode)) {
+      return {
+        kind: "invalid",
+        reason: "主窗口已启用分区，请拖入中央区域或停靠面板",
+        rowEl: targetRow,
+        hintTop: toContentY(r.top + r.height / 2),
+      };
+    }
+    return {
+      kind: "into",
+      containerId: targetId,
+      insertIndex: targetNode.children?.length ?? 0,
+      rowEl: targetRow,
+    };
+  }
+
+  const isAbove = rel < 0.25;
+  // 放在已展开且有子节点的容器下边缘：直接落入该容器的视觉最顶部
+  if (!isAbove && targetIsContainer && !collapsedLayers.has(targetId) && (targetNode.children?.length ?? 0) > 0) {
+    if (targetId === dragId || isAncestorOf(dragId, targetId)) {
+      return {
+        kind: "invalid",
+        reason: "不能将容器拖入自身的子控件中",
+        rowEl: targetRow,
+        hintTop: toContentY(r.bottom),
+      };
+    }
+    if (isNodeLocked(project.scene, targetId)) {
+      return { kind: "invalid", reason: "目标容器已锁定", rowEl: targetRow, hintTop: toContentY(r.bottom) };
+    }
+    if (isPartitionedWindow(targetNode)) {
+      return {
+        kind: "invalid",
+        reason: "主窗口已启用分区，请拖入中央区域或停靠面板",
+        rowEl: targetRow,
+        hintTop: toContentY(r.bottom),
+      };
+    }
+    return {
+      kind: "line",
+      containerId: targetId,
+      insertBefore: targetNode.children!.length,
+      isDock: false,
+      lineTop: toContentY(r.bottom),
+      indentLeft: indentLeft + 14,
+    };
+  }
+
+  const targetParentId = parentOf(targetId);
+  const targetParent = targetParentId ? node(targetParentId) : undefined;
+  const edgeY = isAbove ? r.top : r.bottom;
+  if (!targetParentId || !targetParent) {
+    return { kind: "invalid", reason: "不能放在顶层窗口之外", rowEl: targetRow, hintTop: toContentY(edgeY) };
+  }
+  if (targetId === dragId) return { kind: "noop" };
+  if (targetParentId === dragId || isAncestorOf(dragId, targetParentId)) {
+    return {
+      kind: "invalid",
+      reason: "不能将容器拖入自身的子控件中",
+      rowEl: targetRow,
+      hintTop: toContentY(edgeY),
+    };
+  }
+  if (isNodeLocked(project.scene, targetParentId)) {
+    return { kind: "invalid", reason: "目标父容器已锁定", rowEl: targetRow, hintTop: toContentY(edgeY) };
+  }
+  if (targetParent.docks?.includes(targetId)) {
+    if (targetParent.docks.includes(dragId)) {
+      const idx = targetParent.docks.indexOf(targetId);
+      return {
+        kind: "line",
+        containerId: targetParentId,
+        insertBefore: isAbove ? idx + 1 : idx,
+        isDock: true,
+        lineTop: toContentY(edgeY),
+        indentLeft,
+      };
+    }
+    return {
+      kind: "invalid",
+      reason: "普通控件不能放在停靠面板分区层，请拖入面板或中央区域内部",
+      rowEl: targetRow,
+      hintTop: toContentY(edgeY),
+    };
+  }
+  if (targetParent.central === targetId || targetParent.statusBar === targetId) {
+    return {
+      kind: "invalid",
+      reason: "主窗口已启用分区，请拖入中央区域或停靠面板内部",
+      rowEl: targetRow,
+      hintTop: toContentY(edgeY),
+    };
+  }
+  if (targetParent.children?.includes(targetId)) {
+    const idx = targetParent.children.indexOf(targetId);
+    return {
+      kind: "line",
+      containerId: targetParentId,
+      insertBefore: isAbove ? idx + 1 : idx,
+      isDock: false,
+      lineTop: toContentY(edgeY),
+      indentLeft,
+    };
+  }
+  return { kind: "invalid", reason: "无法放置在该位置", rowEl: targetRow, hintTop: toContentY(edgeY) };
+}
+
+function showLayerDropVisuals(target: LayerDropTarget): void {
+  clearLayerDropVisuals();
+  const layersEl = $("layers");
+  if (target.kind === "into") {
+    target.rowEl.classList.add("drop-into");
+    layerDropHighlightRow = target.rowEl;
+  } else if (target.kind === "line") {
+    layerDropLine = document.createElement("div");
+    layerDropLine.className = "layer-drop-line";
+    layerDropLine.style.top = `${Math.round(target.lineTop) - 1}px`;
+    layerDropLine.style.left = `${Math.round(target.indentLeft)}px`;
+    layersEl.append(layerDropLine);
+  } else if (target.kind === "invalid") {
+    target.rowEl.classList.add("drop-invalid");
+    layerDropHighlightRow = target.rowEl;
+    layerDropHint = document.createElement("div");
+    layerDropHint.className = "layer-drop-hint";
+    layerDropHint.textContent = target.reason;
+    layerDropHint.style.top = `${Math.max(2, Math.round(target.hintTop) - 22)}px`;
+    layersEl.append(layerDropHint);
+  }
+}
+
+function initLayerPanelDragDrop(): void {
+  const layersEl = $("layers");
+  const onDragOver = (ev: DragEvent) => {
+    if (mode !== "edit") return;
+    const dragId = layerDragId;
+    if (!dragId || !node(dragId) || isNodeLocked(project.scene, dragId)) return;
+    const target = resolveLayerDropTarget(dragId, ev.clientY);
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    showLayerDropVisuals(target);
+  };
+  layersEl.addEventListener("dragenter", onDragOver);
+  layersEl.addEventListener("dragover", onDragOver);
+  layersEl.addEventListener("dragleave", (ev) => {
+    const box = layersEl.getBoundingClientRect();
+    if (ev.clientX < box.left || ev.clientX >= box.right || ev.clientY < box.top || ev.clientY >= box.bottom) {
+      clearLayerDropVisuals();
+    }
+  });
+  layersEl.addEventListener("drop", (ev) => {
+    const dragId = layerDragId || ev.dataTransfer?.getData("text/plain") || "";
+    layerDragId = null;
+    clearLayerDropVisuals();
+    clearLayerDraggingClass();
+    if (mode !== "edit" || !dragId || !node(dragId) || isNodeLocked(project.scene, dragId)) return;
+    ev.preventDefault();
+    const target = resolveLayerDropTarget(dragId, ev.clientY);
+    if (target.kind === "noop") return;
+    if (target.kind === "invalid") {
+      toast(target.reason);
+      return;
+    }
+
+    const containerId = target.containerId;
+    const insertIndex = target.kind === "into" ? target.insertIndex : target.insertBefore;
+    const oldParentId = parentOf(dragId);
+    const containerNode = node(containerId);
+    let changed = false;
+    let label = "";
+
+    if (oldParentId === containerId && containerNode) {
+      const list = target.kind === "line" && target.isDock ? containerNode.docks : containerNode.children;
+      if (list) {
+        const oldIdx = list.indexOf(dragId);
+        if (oldIdx >= 0) {
+          const nextIdx = oldIdx < insertIndex ? insertIndex - 1 : insertIndex;
+          changed = reorderChildInLayout(project.scene, dragId, nextIdx, false);
+          label = `调整图层顺序 ${dragId}`;
+        }
+      }
+    } else {
+      collapsedLayers.delete(containerId);
+      changed = insertOrMoveNodeInLayout(project.scene, dragId, containerId, insertIndex);
+      label = `移动 ${dragId} 到 ${containerId}`;
+    }
+
+    if (changed) {
+      selectedId = dragId;
+      selectedIds = [dragId];
+      void saveScene({ label });
+    }
+  });
+  layersEl.addEventListener("dragend", () => {
+    layerDragId = null;
+    clearLayerDropVisuals();
+    clearLayerDraggingClass();
+  });
+}
+
+initLayerPanelDragDrop();
+
 function renderLayers(): void {
+  clearLayerDropVisuals();
   const rows: HTMLElement[] = [];
   const visit = (id: string, depth: number) => {
     const n = node(id);
     if (!n) return;
     const locked = isNodeLocked(project.scene, id);
+    const pId = parentOf(id);
+    const pNode = pId ? node(pId) : undefined;
+    const isPartitionSingleton = Boolean(pNode && (pNode.central === id || pNode.statusBar === id));
+    const canDragRow = !isBoardRoot(id) && !locked && !isPartitionSingleton;
     const row = document.createElement("div");
     row.className = "layer" + (id === selectedId || selectedIds.includes(id) ? " selected" : "") + (locked ? " locked" : "") + (id === hoveredId ? " hovered" : "");
     row.dataset.id = id;
+    row.draggable = canDragRow;
     row.style.paddingLeft = `${6 + depth * 14}px`;
+    if (canDragRow) {
+      row.addEventListener("dragstart", (e) => {
+        if (mode !== "edit") {
+          e.preventDefault();
+          return;
+        }
+        layerDragId = id;
+        row.classList.add("dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", id);
+        }
+      });
+      row.addEventListener("dragend", () => {
+        layerDragId = null;
+        clearLayerDropVisuals();
+        clearLayerDraggingClass();
+      });
+    }
     const children = childrenOf(n);
     const collapsed = collapsedLayers.has(id);
     const caret = document.createElement("button");

@@ -807,12 +807,10 @@ objects:
       click:
         - if: canMoveLayerUp
           then:
-            - move:
-                in: layers.items
-                from: layers.selectedIndex
-                to: layers.selectedIndex - 1
-            - set: layers.selectedIndex = layers.selectedIndex - 1
-            - set: 'project.statusMessage = "图层已上移"'
+            - fn:
+                name: manageLayerGroup
+                args:
+                  mode: '"moveUp"'
   moveLayerDownBtn:
     props:
       enabled: canMoveLayerDown
@@ -820,12 +818,10 @@ objects:
       click:
         - if: canMoveLayerDown
           then:
-            - move:
-                in: layers.items
-                from: layers.selectedIndex
-                to: layers.selectedIndex + 1
-            - set: layers.selectedIndex = layers.selectedIndex + 1
-            - set: 'project.statusMessage = "图层已下移"'
+            - fn:
+                name: manageLayerGroup
+                args:
+                  mode: '"moveDown"'
   unselectLayerBtn:
     events:
       click:
@@ -848,12 +844,12 @@ objects:
         - set: layers.items[index].collapsed = collapsed
         - set: 'project.statusMessage = collapsed ? "图层组已折叠" : "图层组已展开"'
       reorder:
-        - move:
-            in: layers.items
-            from: from
-            to: to
-        - set: layers.selectedIndex = to
-        - set: 'project.statusMessage = "图层树已重排：" + from + " → " + to'
+        - fn:
+            name: manageLayerGroup
+            args:
+              mode: '"reorder"'
+              from: from
+              to: to
   layerVisibleLabel:
     props:
       text: 'layer.visible ? "当前图层：显示" : "当前图层：隐藏"'
