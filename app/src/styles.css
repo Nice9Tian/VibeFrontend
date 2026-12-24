@@ -77,17 +77,23 @@ textarea {
 #layers-section {
   display: flex;
   flex-direction: column;
-  padding: 0 6px 8px;
+  padding: 0 6px;
+  overflow: hidden;
 }
 
 #layers-section .panel-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 1;
+  flex: none;
   display: flex;
   justify-content: flex-end;
   padding: 4px 0;
   background: var(--panel);
+}
+
+#layers {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 8px;
 }
 
 h2 {
